@@ -63,7 +63,7 @@ export const buildLicenseEntries = (
       name: 'FFmpeg',
       license: 'GPL-2.0-or-later',
       link: 'https://ffmpeg.org/',
-      note: 'Bundled GPL static builds include x264, x265, lame, libass, fribidi, freetype, fontconfig, libiconv, enca, and expat. License text: ffmpeg/LICENSE.txt. Source offer: ffmpeg/SOURCE_OFFER.txt.',
+      note: 'Bundled GPL builds of ffmpeg and ffprobe with x264, x265, vid.stab, LAME, libass, FreeType and other libraries linked in. Full list and notices: ffmpeg/NOTICE.txt. License text: ffmpeg/LICENSE.txt. Source offer: ffmpeg/SOURCE_OFFER.txt.',
       isSpecial: true,
     },
     {
@@ -82,7 +82,7 @@ export const buildLicenseEntries = (
       name: 'FFmpeg binaries',
       license: 'GPL-2.0-or-later',
       link: 'https://github.com/BurntToasters/ffmpeg-static-builds/releases/tag/ffmpeg-v9.0.2',
-      note: 'Pre-built FFmpeg 9.0.2 GPL static binaries for Windows, macOS, and Linux. Source code available at the linked release.',
+      note: 'FFmpeg 9.0.2 GPL binaries for Windows, macOS, and Linux. FFmpeg source is at the linked release. Build scripts and library sources are listed in ffmpeg/SOURCE_OFFER.txt.',
       isSpecial: true,
     },
     {
