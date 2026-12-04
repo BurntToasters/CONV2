@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // End-to-end check of the compact macOS updater path, failure modes in
-// scripts/e2e-updater-zst.failure-modes.md. It runs the real packer, Tauri signer,
+// e2e/updater-zst.failure-modes.md. It runs the real packer, Tauri signer,
 // manifest generator and validator, the vendored plugin's extractor against the
 // archives it produces, then writes e2e/artifacts/updater-zst-report.json.
 //

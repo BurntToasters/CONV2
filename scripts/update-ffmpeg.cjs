@@ -1,147 +1,143 @@
 // @ts-check
 "use strict";
 
-/**
- * update-ffmpeg.js
- *
- * Moves all targets to a new FFmpeg build from FFMPEG_DL_SERVER:
- *   1. backs up resources/ffmpeg/ (binaries + checksums.json)
- *   2. drops the old manifest so new hashes are accepted
- *   3. downloads all 6 targets, regenerates checksums.json, re-checks
- *   4. on any failure or Ctrl+C, restores the backup untouched
- *   5. exits non-zero until the operator passes --confirm-digests
- *
- * Checksum regeneration requires FFMPEG_ALLOW_CHECKSUM_GENERATION=1 in the
- * caller's environment; this script never supplies that approval itself.
- *
- * Usage: npm run get:ffmpeg:update -- --confirm-digests
- */
+const fs = require("node:fs");
+const path = require("node:path");
+const { createHash } = require("node:crypto");
+const { execFileSync } = require("node:child_process");
+const { REQUIRED_BINARIES, computeSha256 } = require("./check-ffmpeg.cjs");
 
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
-const { spawnSync } = require("child_process");
+const resources = path.resolve(__dirname, "../resources");
+const live = path.join(resources, "ffmpeg");
+const reviews = path.join(resources, ".ffmpeg-reviews");
+const previous = path.join(resources, ".ffmpeg-previous");
+const manifestName = "checksums.json";
 
-const projectRoot = path.resolve(__dirname, "..");
-const ffmpegDir = path.join(projectRoot, "resources", "ffmpeg");
-const checksumsPath = path.join(ffmpegDir, "checksums.json");
+/** @param {string} directory */
+function manifestDigest(directory) {
+  return computeSha256(path.join(directory, manifestName));
+}
 
-/** @param {string} file */
-function readManifest(file) {
+/** @param {string} workspace @param {string} script @param {string[]} args */
+function run(workspace, script, args) {
+  execFileSync(
+    process.execPath,
+    [path.join(workspace, "scripts", script), ...args],
+    {
+      cwd: workspace,
+      env: { ...process.env, FFMPEG_ALLOW_CHECKSUM_GENERATION: "1" },
+      stdio: "inherit",
+    },
+  );
+}
+
+function preview() {
+  const workspace = fs.mkdtempSync(path.join(reviews, ".fetch-"));
+  const candidate = path.join(workspace, "resources", "ffmpeg");
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
-    return {};
-  }
-}
-
-/**
- * @param {string} label
- * @param {string[]} args
- */
-function run(label, args) {
-  console.log(`\n── ${label} ──`);
-  const result = spawnSync(process.execPath, args, {
-    cwd: projectRoot,
-    stdio: "inherit",
-    env: process.env,
-  });
-  if (result.error) throw result.error;
-  if (result.signal) throw new Error(`${label} interrupted (${result.signal})`);
-  if (result.status !== 0)
-    throw new Error(`${label} failed (exit ${result.status})`);
-}
-
-/** @param {Record<string, any>} oldManifest @param {Record<string, any>} newManifest */
-function printHashDiff(oldManifest, newManifest) {
-  console.log("\n── Checksum changes ──");
-  for (const [target, entry] of Object.entries(newManifest)) {
-    for (const [binary, info] of Object.entries(entry?.binaries ?? {})) {
-      const before = oldManifest?.[target]?.binaries?.[binary]?.sha256;
-      const after = info?.sha256;
-      const tag =
-        before === after ? "unchanged" : before ? "updated  " : "new      ";
-      console.log(`  ${tag} ${target.padEnd(12)} ${binary.padEnd(8)} ${after}`);
+    fs.mkdirSync(path.join(workspace, "scripts"));
+    fs.mkdirSync(candidate, { recursive: true });
+    for (const script of ["get-ffmpeg.cjs", "check-ffmpeg.cjs"]) {
+      fs.copyFileSync(
+        path.join(__dirname, script),
+        path.join(workspace, "scripts", script),
+      );
     }
-  }
-}
-
-function main() {
-  const confirmDigests = process.argv.slice(2).includes("--confirm-digests");
-  // Child gets SIGINT itself; keep this process alive so it can restore.
-  process.on("SIGINT", () => {});
-
-  const backupRoot = fs.mkdtempSync(
-    path.join(os.tmpdir(), "conv2-ffmpeg-backup-"),
-  );
-  const backupDir = path.join(backupRoot, "ffmpeg");
-  console.log(`Backing up resources/ffmpeg/ → ${backupDir}`);
-  fs.cpSync(ffmpegDir, backupDir, {
-    recursive: true,
-    preserveTimestamps: true,
-    verbatimSymlinks: true,
-  });
-
-  const oldManifest = readManifest(checksumsPath);
-
-  try {
-    fs.rmSync(checksumsPath, { force: true });
-    run("Download all targets", [
-      "scripts/get-ffmpeg.cjs",
-      "--all",
-      "--allow-unverified",
-    ]);
-    run("Generate checksums", [
-      "scripts/check-ffmpeg.cjs",
-      "--all",
-      "--generate-checksums",
-    ]);
-    run("Check regenerated manifest", [
-      "scripts/check-ffmpeg.cjs",
-      "--all",
-      "--require-checksums",
-    ]);
-  } catch (err) {
-    console.error(`\n✗ ${err instanceof Error ? err.message : String(err)}`);
-    console.error("Restoring previous resources/ffmpeg/ ...");
-    fs.rmSync(ffmpegDir, { recursive: true, force: true });
-    fs.cpSync(backupDir, ffmpegDir, {
-      recursive: true,
-      preserveTimestamps: true,
-      verbatimSymlinks: true,
-    });
-    fs.rmSync(backupRoot, { recursive: true, force: true });
-    console.error("Restored. No changes were made.");
-    process.exit(1);
-  }
-
-  printHashDiff(oldManifest, readManifest(checksumsPath));
-  fs.rmSync(backupRoot, { recursive: true, force: true });
-
-  console.log(
-    "\n✓ FFmpeg files downloaded and resources/ffmpeg/checksums.json regenerated.",
-  );
-  console.log("  The manifest was derived from the downloaded bytes, so it is");
-  console.log(
-    "  not independent evidence. Cross-check the digests above against",
-  );
-  console.log("  the builder's published values (build-setup.md), then run:");
-  console.log("    npm run ffmpeg:check -- --require-checksums");
-  console.log("  before committing resources/ffmpeg/checksums.json.\n");
-
-  if (!confirmDigests) {
-    console.error(
-      "✗ Digests are unconfirmed. After the manual cross-check passes, re-run",
+    run(workspace, "get-ffmpeg.cjs", ["--all", "--allow-unverified"]);
+    run(workspace, "check-ffmpeg.cjs", ["--all", "--generate-checksums"]);
+    run(workspace, "check-ffmpeg.cjs", ["--all", "--require-checksums"]);
+    const digest = manifestDigest(candidate);
+    const reviewed = path.join(reviews, digest);
+    if (!fs.existsSync(reviewed)) fs.renameSync(candidate, reviewed);
+    console.log(fs.readFileSync(path.join(reviewed, manifestName), "utf8"));
+    console.log(
+      "Compare all twelve hashes with the builder, then apply this exact set:",
     );
-    console.error(
-      "  this flow with --confirm-digests to exit 0 and commit the manifest.",
-    );
+    console.log(`npm run get:ffmpeg:update -- --confirm-digests=${digest}`);
     process.exitCode = 1;
-    return;
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
   }
-  console.log("✓ Digests confirmed by the operator (--confirm-digests).");
 }
 
-if (require.main === module) {
-  main();
+/** @param {string} digest */
+function apply(digest) {
+  if (!/^[a-f0-9]{64}$/.test(digest))
+    throw new Error("Supply the reviewed SHA-256 from the preview.");
+  const reviewed = path.join(reviews, digest);
+  const bytes = fs.readFileSync(path.join(reviewed, manifestName));
+  if (createHash("sha256").update(bytes).digest("hex") !== digest)
+    throw new Error("Reviewed manifest changed.");
+  const manifest = JSON.parse(bytes.toString("utf8"));
+  const managed = new Set([
+    "checksums.json",
+    ...Object.values(REQUIRED_BINARIES).flatMap((arches) =>
+      Object.values(arches).flatMap((pair) =>
+        Object.values(pair).map((file) =>
+          path.normalize(file.slice("resources/ffmpeg/".length)),
+        ),
+      ),
+    ),
+  ]);
+  const stage = fs.mkdtempSync(path.join(resources, ".ffmpeg-install-"));
+  try {
+    fs.cpSync(live, stage, {
+      recursive: true,
+      verbatimSymlinks: true,
+      filter: (file) => !managed.has(path.relative(live, file)),
+    });
+    for (const [platform, arches] of Object.entries(REQUIRED_BINARIES)) {
+      for (const [arch, pair] of Object.entries(arches)) {
+        for (const [tool, relative] of Object.entries(pair)) {
+          const file = path.join(platform, arch, path.basename(relative));
+          const target = path.join(stage, file);
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          fs.copyFileSync(path.join(reviewed, file), target);
+          if (
+            computeSha256(target) !==
+            manifest[platform + ":" + arch]?.binaries?.[tool]?.sha256
+          ) {
+            throw new Error(`Reviewed bytes changed: ${file}`);
+          }
+        }
+      }
+    }
+    fs.writeFileSync(path.join(stage, manifestName), bytes);
+    fs.renameSync(live, previous);
+    try {
+      fs.renameSync(stage, live);
+    } catch (error) {
+      fs.renameSync(previous, live);
+      throw error;
+    }
+    fs.rmSync(previous, { recursive: true });
+    fs.rmSync(reviewed, { recursive: true });
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+try {
+  fs.mkdirSync(reviews, { recursive: true });
+  const [flag, ...rest] = process.argv.slice(2);
+  if (!flag) preview();
+  else if (flag.startsWith("--confirm-digests=") && !rest.length) {
+    const lock = path.join(reviews, ".applying");
+    fs.mkdirSync(lock);
+    try {
+      if (fs.existsSync(previous))
+        throw new Error(
+          `Inspect retained backup before continuing: ${previous}`,
+        );
+      apply(flag.slice("--confirm-digests=".length));
+    } finally {
+      fs.rmdirSync(lock);
+    }
+  } else
+    throw new Error(
+      "Run the preview, then supply --confirm-digests=<reviewed SHA-256>.",
+    );
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
 }

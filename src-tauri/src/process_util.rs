@@ -123,6 +123,16 @@ pub fn enhanced_path() -> std::ffi::OsString {
     std::env::join_paths(entries).unwrap_or(current)
 }
 
+// The parent owns the only writer to stdin. EOF also occurs on SIGKILL.
+// The watcher stays in the tool's process group, so it can never kill a reused PGID.
+// All tool arguments travel as separate argv entries.
+#[cfg(target_os = "macos")]
+const WATCH_PROCESS_GROUP: &str = r#"
+exec 3<&0
+(trap '' HUP INT TERM; while IFS= read -r line; do :; done; kill -KILL 0) <&3 >/dev/null 2>&1 &
+exec "$@" </dev/null 3<&-
+"#;
+
 /// Build a command with piped stdout/stderr, null stdin, and a scrubbed
 /// environment. `new_group` makes the child a process-group leader on Unix so
 /// the whole tree (an FFmpeg that spawned helpers) can be signalled together.
@@ -134,6 +144,17 @@ pub fn command<P: AsRef<OsStr>>(
     extra_env: &[(&str, &str)],
     new_group: bool,
 ) -> Command {
+    #[cfg(target_os = "macos")]
+    let mut command = if new_group {
+        let mut wrapper = Command::new("/bin/sh");
+        wrapper
+            .args(["-c", WATCH_PROCESS_GROUP, "conv2-process-group"])
+            .arg(program);
+        wrapper
+    } else {
+        Command::new(program)
+    };
+    #[cfg(not(target_os = "macos"))]
     let mut command = Command::new(program);
     command.args(args);
     command.env_clear();
@@ -160,11 +181,11 @@ pub fn command<P: AsRef<OsStr>>(
     }
     #[cfg(unix)]
     {
-        // Linux children also get PR_SET_PDEATHSIG (see `spawn_child`); macOS
-        // has no equivalent, so an aborted CONV2 can still orphan helpers there.
         use std::os::unix::process::CommandExt;
         if new_group {
             command.process_group(0);
+            #[cfg(target_os = "macos")]
+            command.stdin(Stdio::piped());
         }
     }
     command
@@ -1100,9 +1121,8 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn output_is_capped_and_flagged_truncated() {
-        let dir = std::env::temp_dir().join("conv2-process-util-test");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("large.txt");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.txt");
         std::fs::write(&path, vec![b'x'; 100_000]).unwrap();
         let args = [path.to_string_lossy().to_string()];
         let mut command = command("/bin/cat", &args, &[], true);
@@ -1116,9 +1136,8 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn output_under_cap_is_kept_whole() {
-        let dir = std::env::temp_dir().join("conv2-process-util-test");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("small.txt");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("small.txt");
         std::fs::write(&path, b"conv2-small-payload").unwrap();
         let args = [path.to_string_lossy().to_string()];
         let mut command = command("/bin/cat", &args, &[], true);

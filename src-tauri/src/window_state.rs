@@ -127,10 +127,10 @@ pub fn parse(text: &str) -> WindowState {
 /// All values physical; `clearance` is the title-bar strip that must show.
 pub fn is_on_screen(x: f64, y: f64, width: f64, clearance: f64, displays: &[Rect]) -> bool {
     displays.iter().any(|bounds| {
-        x + width > bounds.x
-            && x < bounds.x + bounds.width
-            && y + clearance > bounds.y
-            && y < bounds.y + bounds.height
+        let visible_width = (x + width).min(bounds.x + bounds.width) - x.max(bounds.x);
+        let visible_height = (y + clearance).min(bounds.y + bounds.height) - y.max(bounds.y);
+        visible_width >= (clearance * 2.0).min(width).min(bounds.width)
+            && visible_height >= (clearance / 2.0).min(bounds.height)
     })
 }
 

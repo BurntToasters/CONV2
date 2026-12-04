@@ -407,7 +407,10 @@ const persistStepPreferences = async (): Promise<void> => {
   } else if (currentStep === 4) {
     partial.notifyOnConversionComplete = settings.notifyOnConversionComplete;
     partial.preventSleepWhileConverting = settings.preventSleepWhileConverting;
-  } else if (currentStep === 5) {
+  } else if (
+    currentStep === 5 &&
+    !overlay.querySelector<HTMLSelectElement>('#wizardUpdateChannelSelect')?.disabled
+  ) {
     channel = settings.updateChannel;
   }
 

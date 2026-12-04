@@ -17,9 +17,6 @@ pub struct ProgressScope {
 
 static QUEUE_SCOPE: Mutex<Option<ProgressScope>> = Mutex::new(None);
 static ACTIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
-/// The current batch's last successful output, revealed when a completion
-/// notification is clicked. Cleared at batch start.
-static LAST_OUTPUT: Mutex<Option<String>> = Mutex::new(None);
 static POWER_BLOCKER: Mutex<Option<power::Blocker>> = Mutex::new(None);
 
 pub fn init(app: &tauri::AppHandle) {
@@ -32,12 +29,14 @@ pub fn init(app: &tauri::AppHandle) {
         if let Some(app) = app_state::app() {
             let _ = crate::window::show_main_window(app);
         }
-        let path = LAST_OUTPUT
-            .lock()
-            .map(|slot| slot.clone())
-            .unwrap_or_default();
-        if let Some(path) = path {
-            reveal_output(&path);
+        if let Some(path) = action
+            .notification()
+            .and_then(|item| item.extra().get("outputPath"))
+            .and_then(|value| value.as_str())
+        {
+            if crate::validation::existing_file(path).is_some() {
+                reveal_output(path);
+            }
         }
     }) {
         crate::logging::warn(&format!("Notification actions are unavailable: {error}"));
@@ -102,7 +101,6 @@ fn clear_taskbar_progress() {
 
 /// A batch started: hold a sleep inhibitor when the setting asks for one.
 pub fn conversion_activity_started(settings: &AppSettings) {
-    set_last_output(None);
     let sessions = ACTIVE_SESSIONS.fetch_add(1, Ordering::SeqCst) + 1;
     if sessions != 1 || !settings.prevent_sleep_while_converting {
         return;
@@ -264,12 +262,6 @@ pub fn summarize_queue(total: usize, items: &[QueueItemSnapshot]) -> QueueSummar
     )
 }
 
-fn set_last_output(path: Option<String>) {
-    if let Ok(mut slot) = LAST_OUTPUT.lock() {
-        *slot = path;
-    }
-}
-
 /// v1 resolveRevealOutputPath: the batch's last `done` item with an output.
 fn reveal_output_path(items: &[QueueItemSnapshot]) -> Option<String> {
     items
@@ -285,7 +277,6 @@ fn reveal_output_path(items: &[QueueItemSnapshot]) -> Option<String> {
 /// Returns whether a notification was handed to the OS.
 pub fn notify_conversion_complete(summary: &QueueSummary, items: &[QueueItemSnapshot]) -> bool {
     let reveal = reveal_output_path(items);
-    set_last_output(reveal.clone());
     if !crate::settings::current().notify_on_conversion_complete {
         return false;
     }
@@ -307,6 +298,7 @@ pub fn notify_conversion_complete(summary: &QueueSummary, items: &[QueueItemSnap
     match app
         .notification()
         .builder()
+        .extra("outputPath", reveal)
         .title(summary.title.clone())
         .body(body)
         .show()
@@ -320,10 +312,37 @@ pub fn notify_conversion_complete(summary: &QueueSummary, items: &[QueueItemSnap
 }
 
 pub fn register_recent_output(output_path: &str) {
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = output_path;
+    #[cfg(any(target_os = "macos", windows))]
     if output_path.is_empty() {
         return;
     }
-    set_last_output(Some(output_path.to_string()));
+    #[cfg(target_os = "macos")]
+    if let Some(app) = app_state::app() {
+        let path = output_path.to_owned();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(main) = objc2::MainThreadMarker::new() {
+                let url = objc2_foundation::NSURL::fileURLWithPath(
+                    &objc2_foundation::NSString::from_str(&path),
+                );
+                objc2_app_kit::NSDocumentController::sharedDocumentController(main)
+                    .noteNewRecentDocumentURL(&url);
+            }
+        });
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::{SHAddToRecentDocs, SHARD_PATHW};
+        let path: Vec<u16> = std::ffi::OsStr::new(output_path)
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        unsafe {
+            SHAddToRecentDocs(SHARD_PATHW as u32, path.as_ptr().cast());
+        }
+    }
 }
 
 mod power {
@@ -419,12 +438,16 @@ mod power {
         pub fn acquire() -> Option<Blocker> {
             let running = Arc::new(AtomicBool::new(true));
             let flag = Arc::clone(&running);
+            let (acquired, result) = std::sync::mpsc::sync_channel(1);
             let thread = std::thread::Builder::new()
                 .name("conv2-power".to_string())
                 .spawn(move || {
                     // ES_CONTINUOUS persists for this thread until reset.
-                    unsafe {
-                        SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+                    let ok =
+                        unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) } != 0;
+                    let _ = acquired.send(ok);
+                    if !ok {
+                        return;
                     }
                     while flag.load(Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_millis(100));
@@ -434,6 +457,10 @@ mod power {
                     }
                 })
                 .ok()?;
+            if !result.recv().unwrap_or(false) {
+                let _ = thread.join();
+                return None;
+            }
             Some(Blocker {
                 running,
                 thread: Some(thread),
@@ -466,14 +493,27 @@ mod power {
                 "--who=CONV2",
                 "--why=Converting video",
                 "--mode=block",
-                "sleep",
-                "2147483647",
+                "/bin/sh",
+                "-c",
+                "printf R; exec /bin/sleep 2147483647",
             ]
             .map(str::to_string);
             let mut command = process_util::command("systemd-inhibit", &args, &[], true);
-            command.stdout(Stdio::null()).stderr(Stdio::null());
+            command.stdout(Stdio::piped()).stderr(Stdio::null());
             let child = process_util::spawn(&mut command).ok()?;
-            Some(Blocker(child))
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            if let Some(mut output) = child.take_stdout() {
+                std::thread::spawn(move || {
+                    use std::io::Read;
+                    let mut byte = [0];
+                    let _ = tx.send(output.read_exact(&mut byte).is_ok() && byte[0] == b'R');
+                });
+                if rx.recv_timeout(std::time::Duration::from_secs(2)) == Ok(true) {
+                    return Some(Blocker(child));
+                }
+            }
+            process_util::terminate_tree(&child);
+            None
         }
 
         pub fn release(blocker: Blocker) {

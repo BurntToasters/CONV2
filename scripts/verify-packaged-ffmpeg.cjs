@@ -1,6 +1,6 @@
 // Verifies the FFmpeg/ffprobe payload inside Tauri bundles under
 // src-tauri/target: the macOS CONV2.app, Windows NSIS installers (extracted
-// with 7zz) and Linux AppImages (extracted with --appimage-extract).
+// with 7zz) and Linux AppImages (extracted with unsquashfs).
 // Usage: node scripts/verify-packaged-ffmpeg.cjs [bundle-root=src-tauri/target] [--require]
 // Writes coverage/e2e/packaged-ffmpeg-verify.json. Exit 0 when verified or skipped.
 // Failure modes:
@@ -15,7 +15,7 @@
 //  6. Signing rewrites bytes, so the raw hash no longer matches: a signed NSIS
 //     sidecar matches by its Authenticode-stripped hash (mirrors
 //     ffmpeg_status.rs); a macOS sidecar signed by the app's Team ID is
-//     verified by codesign instead of by hash.
+//     checked against authenticated, signature-stripped originals per architecture.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -31,11 +31,18 @@ const bundleRoot = path.resolve(
   ROOT,
   args.find((arg) => !arg.startsWith("--")) || path.join("src-tauri", "target"),
 );
+const requestedTriple = args
+  .find((arg) => arg.startsWith("--target="))
+  ?.slice(9);
+if (requestedTriple && !targetKeyFor(requestedTriple))
+  throw new Error("Unknown packaging target");
 const outFile = path.join(
   ROOT,
   "coverage",
   "e2e",
-  "packaged-ffmpeg-verify.json",
+  requestedTriple
+    ? `packaged-ffmpeg-${requestedTriple}.json`
+    : "packaged-ffmpeg-verify.json",
 );
 
 const relative = (target) => {
@@ -317,7 +324,7 @@ function runCapture(command, commandArgs) {
 }
 
 function readTeamIdentifier(targetPath) {
-  const details = runCapture("codesign", [
+  const details = runCapture("/usr/bin/codesign", [
     "--display",
     "--verbose=4",
     targetPath,
@@ -331,7 +338,7 @@ function readTeamIdentifier(targetPath) {
 
 function verifyMacCodeSignature(appPath, sidecars) {
   execFileSync(
-    "codesign",
+    "/usr/bin/codesign",
     ["--verify", "--deep", "--strict", "--verbose=2", appPath],
     {
       stdio: "ignore",
@@ -475,21 +482,21 @@ function extractNsis(installerPath, scratch) {
   return extractDir;
 }
 
-function extractAppImage(appImagePath, scratch) {
-  const extractDir = path.join(scratch, "appimage");
-  fs.mkdirSync(extractDir, { recursive: true });
-  execFileSync(appImagePath, ["--appimage-extract"], {
-    stdio: ["ignore", "pipe", "pipe"],
-    cwd: extractDir,
-  });
-  const root = path.join(extractDir, "squashfs-root");
-  if (!fs.existsSync(root))
-    throw new Error("--appimage-extract did not create squashfs-root.");
+async function extractAppImage(appImagePath, scratch) {
+  const { squashfsCompression } =
+    await import("./check-appimage-compression.js");
+  const { offset } = squashfsCompression(fs.readFileSync(appImagePath));
+  const root = path.join(scratch, "appimage");
+  execFileSync(
+    "unsquashfs",
+    ["-no-progress", "-offset", String(offset), "-dest", root, appImagePath],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
   return root;
 }
 
 /** Describe one bundle: where its sidecars and checksum manifest live. */
-function describeBundle(bundle) {
+async function describeBundle(bundle) {
   const ext = bundle.target.platform === "win32" ? ".exe" : "";
   const sidecarNames = SIDE_CARS.map((binary) => ({
     binary,
@@ -515,20 +522,25 @@ function describeBundle(bundle) {
   }
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "conv2-payload-"));
   let root;
-  if (bundle.kind === "nsis") {
-    root = extractNsis(bundle.appPath, scratch);
-  } else {
-    root = extractAppImage(bundle.appPath, scratch);
+  try {
+    if (bundle.kind === "nsis") {
+      root = extractNsis(bundle.appPath, scratch);
+    } else {
+      root = await extractAppImage(bundle.appPath, scratch);
+    }
+    return {
+      ...bundle,
+      scratch,
+      manifestPath: findFileByName(root, "checksums.json") || "",
+      sidecars: sidecarNames.map(({ binary, fileName }) => ({
+        binary,
+        path: findFileByName(root, fileName) || path.join(root, fileName),
+      })),
+    };
+  } catch (error) {
+    fs.rmSync(scratch, { recursive: true, force: true });
+    throw error;
   }
-  return {
-    ...bundle,
-    scratch,
-    manifestPath: findFileByName(root, "checksums.json") || "",
-    sidecars: sidecarNames.map(({ binary, fileName }) => ({
-      binary,
-      path: findFileByName(root, fileName) || path.join(root, fileName),
-    })),
-  };
 }
 
 // ─── Verification ──────────────────────────────────────────────────────────
@@ -548,8 +560,51 @@ async function verifySidecar(sidecar, manifest, target, onMac, hostTeam) {
       // Unsigned or ad-hoc sidecar: fall back to the hash check below.
     }
     if (sidecarTeam === hostTeam) {
-      runCapture("codesign", ["--verify", "--strict", sidecar.path]);
-      return true;
+      runCapture("/usr/bin/codesign", ["--verify", "--strict", sidecar.path]);
+      const scratch = fs.mkdtempSync(
+        path.join(os.tmpdir(), "conv2-signature-"),
+      );
+      try {
+        for (const arch of target.arches) {
+          const key = "mac:" + arch;
+          const approved = path.join(
+            ROOT,
+            "resources",
+            "ffmpeg",
+            "mac",
+            arch,
+            sidecar.binary,
+          );
+          if (
+            (await sha256File(approved)) !==
+            expectedChecksum(manifest, key, sidecar.binary)
+          )
+            return false;
+          const original = path.join(scratch, arch + "-original");
+          const packaged = path.join(scratch, arch + "-packaged");
+          fs.copyFileSync(approved, original);
+          if (target.arches.length > 1) {
+            runCapture("/usr/bin/lipo", [
+              sidecar.path,
+              "-thin",
+              arch === "x64" ? "x86_64" : arch,
+              "-output",
+              packaged,
+            ]);
+          } else fs.copyFileSync(sidecar.path, packaged);
+          // Remove signatures from disposable copies before comparing the Mach-O payloads.
+          for (const file of [original, packaged]) {
+            if (spawnSync("/usr/bin/codesign", ["-d", file]).status === 0) {
+              runCapture("/usr/bin/codesign", ["--remove-signature", file]);
+            }
+          }
+          if ((await sha256File(original)) !== (await sha256File(packaged)))
+            return false;
+        }
+        return true;
+      } finally {
+        fs.rmSync(scratch, { recursive: true, force: true });
+      }
     }
   }
   const targetKey = `${target.platform === "darwin" ? "mac" : target.platform === "win32" ? "win" : "linux"}:${target.arches[0]}`;
@@ -613,7 +668,9 @@ async function main() {
     return finish(0);
   };
 
-  const bundles = findBundles(bundleRoot);
+  const bundles = findBundles(bundleRoot).filter(
+    (bundle) => !requestedTriple || bundle.triple === requestedTriple,
+  );
   report.apps = bundles.map((bundle) => ({
     kind: bundle.kind,
     path: relative(bundle.appPath),
@@ -625,11 +682,17 @@ async function main() {
   }
 
   const onMac = process.platform === "darwin";
-  let described = [];
+  const described = [];
   try {
-    described = bundles.map(describeBundle);
+    if (requireMode)
+      require("./verify-renderer-notices.cjs").verifyRendererNotices(
+        path.join(ROOT, "dist"),
+      );
+    for (const bundle of bundles) described.push(await describeBundle(bundle));
   } catch (error) {
     report.errors.push(String(error.message || error));
+    for (const app of described)
+      if (app.scratch) fs.rmSync(app.scratch, { recursive: true, force: true });
     return finish(1);
   }
 
@@ -653,7 +716,37 @@ async function main() {
           `checksum manifest missing from ${appLabel} (expected ${relative(app.manifestPath) || "ffmpeg/checksums.json"})`,
         );
       }
+      if (requireMode) {
+        const notices = path.join(
+          path.dirname(path.dirname(app.manifestPath)),
+          "notices",
+        );
+        require("./verify-renderer-notices.cjs").verifyRendererNotices(notices);
+      }
       const manifest = readManifest(app.manifestPath);
+      const approved = readManifest(
+        path.join(ROOT, "resources", "ffmpeg", "checksums.json"),
+      );
+      if (!require("node:util").isDeepStrictEqual(manifest, approved)) {
+        throw new Error(
+          `Packaged FFmpeg manifest differs from approved digests in ${appLabel}`,
+        );
+      }
+      for (const [name, original] of [
+        ["NOTICE.txt", "NOTICE.txt"],
+        ["LICENSE.txt", "ffmpeg_license.txt"],
+        ["SOURCE_OFFER.txt", "SOURCE_OFFER.txt"],
+      ]) {
+        const packaged = path.join(path.dirname(app.manifestPath), name);
+        if (
+          (await sha256File(packaged)) !==
+          (await sha256File(path.join(ROOT, "resources", "ffmpeg", original)))
+        ) {
+          throw new Error(
+            "Packaged FFmpeg notice differs from source: " + name,
+          );
+        }
+      }
       let hostTeam = null;
       if (app.kind === "mac" && onMac) {
         try {
@@ -661,6 +754,14 @@ async function main() {
         } catch {
           // Unsigned app: sidecars are verified by hash only.
         }
+      }
+      if (
+        app.kind === "mac" &&
+        onMac &&
+        process.env.APPLE_TEAM_ID &&
+        hostTeam !== process.env.APPLE_TEAM_ID
+      ) {
+        throw new Error("Packaged app has an unexpected Apple signing team.");
       }
       for (const sidecar of app.sidecars) {
         const rel = relative(sidecar.path);
@@ -722,6 +823,8 @@ async function main() {
           report.errors.push(String(error.message || error));
         }
       }
+    } catch (error) {
+      report.errors.push(String(error.message || error));
     } finally {
       if (app.scratch) fs.rmSync(app.scratch, { recursive: true, force: true });
     }

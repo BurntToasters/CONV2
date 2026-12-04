@@ -16,7 +16,7 @@
   --accent-hover: #58a6ff;
   --accent-glow: rgba(68, 147, 248, 0.1);
   --accent-glow-strong: rgba(68, 147, 248, 0.18);
-  --text-on-accent: #ffffff;
+  --text-on-accent: #080d14;
 
   --link: #4493f8;
   --success: #3fb950;
@@ -88,7 +88,7 @@
 
   --accent: #0969da;
   --accent-secondary: #0550ae;
-  --accent-hover: #218bff;
+  --accent-hover: #0758b5;
   --accent-glow: rgba(9, 105, 218, 0.1);
   --accent-glow-strong: rgba(9, 105, 218, 0.18);
   --text-on-accent: #ffffff;
@@ -151,7 +151,7 @@
   --accent-hover: #3399ff;
   --accent-glow: rgba(0, 122, 255, 0.18);
   --accent-glow-strong: rgba(0, 122, 255, 0.28);
-  --text-on-accent: #ffffff;
+  --text-on-accent: #000000;
 
   --link: #3399ff;
   --success: #10b981;
@@ -1699,6 +1699,10 @@ select option {
 
 #logsModal {
   z-index: 120;
+}
+
+#errorDetailsModal {
+  z-index: 125;
 }
 
 #dynamicModal {

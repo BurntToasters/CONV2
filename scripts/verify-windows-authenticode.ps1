@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)][string]$TargetReleaseDir,
-  [string[]]$ExtraFiles = @()
+  [string]$Installer
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -15,18 +15,9 @@ if ([string]::IsNullOrWhiteSpace($env:AZURE_ARTIFACT_SIGNING_PUBLISHER_DN)) { th
 . (Join-Path $PSScriptRoot 'artifact-signing-tools.ps1')
 Import-BundledPowerShellSecurityModule
 $releaseDir = (Resolve-Path -LiteralPath $TargetReleaseDir).Path
-$files = @(Get-ChildItem -LiteralPath $releaseDir -File -Filter '*.exe')
-$bundleDir = Join-Path $releaseDir 'bundle'
-if (Test-Path -LiteralPath $bundleDir) {
-  $files += Get-ChildItem -LiteralPath $bundleDir -File -Recurse | Where-Object {
-    $_.Extension.ToLowerInvariant() -in @('.exe', '.msi')
-  }
-}
-
-foreach ($extra in $ExtraFiles) {
-  if ($extra -and (Test-Path -LiteralPath $extra)) {
-    $files += Get-Item -LiteralPath $extra
-  }
+$files = @(Get-Item -LiteralPath (Join-Path $releaseDir 'conv2.exe'))
+if ($Installer) {
+  $files += Get-Item -LiteralPath $Installer
 }
 
 $files = @($files | Sort-Object FullName -Unique)

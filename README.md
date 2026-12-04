@@ -13,7 +13,7 @@
 | <img height="20" src="https://github.com/user-attachments/assets/340d360e-79b1-4c70-bfab-d944085f75df" /> Windows                                                                                              | <img height="20" src="https://github.com/user-attachments/assets/42d7e887-4616-4e8c-b1d3-e44e01340f8c" /> MacOS | <img height="20" src="https://github.com/user-attachments/assets/e0cc4f33-4516-408b-9c5c-be71a3ac316b" /> Linux         |
 | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------- |
 | **Setup:** [x64](https://github.com/BurntToasters/CONV2/releases/latest/download/CONV2-Win-x64-Setup.exe) / [arm64](https://github.com/BurntToasters/CONV2/releases/latest/download/CONV2-Win-arm64-Setup.exe) | **[Universal DMG](https://github.com/BurntToasters/CONV2/releases/latest/download/CONV2-macOS-universal.dmg)**  | **AppImage:** [x64](https://github.com/BurntToasters/CONV2/releases/latest/download/CONV2-Linux-x86_64.AppImage)        |
-| <div align="center"><!--<a href="#"><img src="https://get.microsoft.com/images/en-us%20light.svg" width="150"/></a>--></div>                                                                                   | **[Universal ZIP](https://github.com/BurntToasters/CONV2/releases/latest/download/CONV2-macOS-universal.zip)**  | **Flatpak sideload:** [x64](https://github.com/BurntToasters/CONV2/releases/latest/download/CONV2-Linux-x86_64.flatpak) |
+| <div align="center"><!--<a href="#"><img src="https://get.microsoft.com/images/en-us%20light.svg" width="150"/></a>--></div>                                                                                   | **[Universal ZIP](https://github.com/BurntToasters/CONV2/releases/latest/download/CONV2-macOS-universal.zip)**  | **Flatpak sideload:** [x64](https://github.com/BurntToasters/CONV2/releases/latest/download/CONV2-Linux-x64.flatpak) |
 | _Also on the Microsoft Store_                                                                                                                                                                                  |                                                                                                                 |                                                                                                                         |
 
 ### ℹ️ Enjoying CONV2? Consider [❤️ Supporting Me! ❤️](https://rosie.run/support)
@@ -52,6 +52,14 @@ into it; the final CONV2 1 release offers a guided upgrade. On first launch,
 CONV2 2 imports your CONV2 1 settings, window position, and GPU cache. The old
 data is never modified.
 
+## Closing, reopening, and interrupted conversions
+
+Closing the window during a conversion asks whether to stop the batch. Confirming stops FFmpeg and removes its partial output. Completed outputs stay in the selected folder. CONV2 waits for pending settings saves and asks before discarding unsaved changes.
+
+On macOS, closing the window leaves CONV2 in the Dock. Reopening restores the window and any downloaded update held by that process. Quitting ends the process and clears the in-memory batch and update download. Start the interrupted file again or check for the update after relaunching.
+
+If CONV2 is force-quit on macOS, its managed FFmpeg process group exits. A populated hidden staging directory can remain in the output folder for inspection. The next conversion only clears recognized, unlocked, empty staging directories. Completed outputs keep their original paths.
+
 ## Hardware acceleration
 
 CONV2 picks a GPU encoder automatically, or you can choose one in Settings. A GPU encoder is used only when it passes a check on your system. If it is missing or fails to start, CONV2 converts on CPU instead and says so in the app.
@@ -78,7 +86,7 @@ Notes:
 ## Stream handling
 
 - **Encoding presets** keep the video track and all audio tracks. Subtitles and attachments are not carried into the output.
-- **Animated GIF and WebP presets** (`webp-*` presets are animated WebP) write video only, with no audio or subtitles. They never upscale a small source or duplicate frames: the frame rate is capped at the source's rate and the size only shrinks.
+- **Animated GIF and WebP presets** (`webp-*` presets are animated WebP) write video only, with no audio or subtitles. They select at most one source frame per preset time interval and preserve gaps in variable-rate footage. The scaler fits the display aspect ratio within the preset dimensions using square pixels.
 - **Remuxing to MKV** copies every stream as-is.
 - **Remuxing to MP4 or WebM** copies video and audio and converts text subtitles to the container's format (`mov_text` for MP4, WebVTT for WebM). Bitmap subtitles (PGS/DVD/DVB) and attachments are left out, because those containers cannot store them.
 - If a source cannot be remuxed at all (for example AAC audio into WebM, which supports only Opus or Vorbis), CONV2 explains this before starting instead of failing partway.
@@ -116,7 +124,7 @@ CONV2 is a Tauri 2 application: a TypeScript frontend (Vite) and a Rust backend.
 
 ### CI
 
-GitHub Actions runs on pull requests and pushes to `main` and `beta`, and weekly
+GitHub Actions runs on pull requests and pushes to `main`, `beta`, and `next-*`, and weekly
 for security and the live updater feed. A pull request into `main` must be a
 `next-*` promotion or a `release/*` metadata change. Run `npm run test:all` and
 `npm run test:e2e` locally before opening a promotion pull request.

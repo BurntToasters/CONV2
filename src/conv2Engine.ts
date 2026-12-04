@@ -37,7 +37,7 @@ import {
 } from './settingsStore';
 import { hideStatus, showStatus } from './status.js';
 
-// Backend falls back to a forced close at 1500 ms; ack before that.
+// Acknowledge before the native unsaved-changes prompt.
 const CLOSE_FLUSH_TIMEOUT_MS = 1000;
 const RESTART_FLUSH_TIMEOUT_MS = 4000;
 
@@ -119,7 +119,18 @@ let updateReadyToInstall = false;
 let ffmpegInstalled = true;
 let cancelRequested = false;
 let closeDynamicModal: (() => void) | null = null;
-let modalReturnFocus: HTMLElement | null = null;
+const modalReturnFocus = new WeakMap<HTMLElement, HTMLElement>();
+const rememberModalFocus = (modal: HTMLElement): void => {
+  if (document.activeElement instanceof HTMLElement && !modalReturnFocus.has(modal)) {
+    modalReturnFocus.set(modal, document.activeElement);
+  }
+};
+const dismissModal = (modal: HTMLElement): void => {
+  modal.classList.remove('visible');
+  const previous = modalReturnFocus.get(modal);
+  modalReturnFocus.delete(modal);
+  if (previous?.isConnected) previous.focus();
+};
 let fileSelectionToken = 0;
 let advancedSaveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingLogBuffer = '';
@@ -1112,7 +1123,7 @@ const aviTierInputs: Record<
     codec: HTMLSelectElement;
     quality: HTMLInputElement;
     preset: HTMLSelectElement;
-    audioBitrateKbps: HTMLInputElement;
+    audioBitrateKbps: HTMLSelectElement;
     useAdvancedParams: HTMLInputElement;
   }
 > = {
@@ -1120,24 +1131,30 @@ const aviTierInputs: Record<
     codec: getRequiredElement<HTMLSelectElement>('aviBestQualityCodec'),
     quality: getRequiredElement<HTMLInputElement>('aviBestQualityQuality'),
     preset: getRequiredElement<HTMLSelectElement>('aviBestQualityPreset'),
-    audioBitrateKbps: getRequiredElement<HTMLInputElement>('aviBestQualityAudioBitrateKbps'),
+    audioBitrateKbps: getRequiredElement<HTMLSelectElement>('aviBestQualityAudioBitrateKbps'),
     useAdvancedParams: getRequiredElement<HTMLInputElement>('aviBestQualityUseAdvancedParams'),
   },
   bestCompression: {
     codec: getRequiredElement<HTMLSelectElement>('aviBestCompressionCodec'),
     quality: getRequiredElement<HTMLInputElement>('aviBestCompressionQuality'),
     preset: getRequiredElement<HTMLSelectElement>('aviBestCompressionPreset'),
-    audioBitrateKbps: getRequiredElement<HTMLInputElement>('aviBestCompressionAudioBitrateKbps'),
+    audioBitrateKbps: getRequiredElement<HTMLSelectElement>('aviBestCompressionAudioBitrateKbps'),
     useAdvancedParams: getRequiredElement<HTMLInputElement>('aviBestCompressionUseAdvancedParams'),
   },
   balanced: {
     codec: getRequiredElement<HTMLSelectElement>('aviBalancedCodec'),
     quality: getRequiredElement<HTMLInputElement>('aviBalancedQuality'),
     preset: getRequiredElement<HTMLSelectElement>('aviBalancedPreset'),
-    audioBitrateKbps: getRequiredElement<HTMLInputElement>('aviBalancedAudioBitrateKbps'),
+    audioBitrateKbps: getRequiredElement<HTMLSelectElement>('aviBalancedAudioBitrateKbps'),
     useAdvancedParams: getRequiredElement<HTMLInputElement>('aviBalancedUseAdvancedParams'),
   },
 };
+
+for (const tier of Object.values(aviTierInputs)) {
+  for (const bitrate of [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]) {
+    tier.audioBitrateKbps.add(new Option(String(bitrate), String(bitrate)));
+  }
+}
 
 const settingsTabButtons = [
   elements.settingsGeneralTab,
@@ -1606,8 +1623,9 @@ const flushSettingsSaves = async (timeoutMs: number): Promise<boolean> => {
   return drainSettingsSaves(timeoutMs);
 };
 
-const waitForAdvancedSettingsIdle = async (): Promise<void> => {
-  await flushSettingsSaves(RESTART_FLUSH_TIMEOUT_MS);
+const requireSettingsFlush = async (timeoutMs: number): Promise<void> => {
+  if (!(await flushSettingsSaves(timeoutMs)))
+    throw new Error('Settings are still being saved. Please retry.');
 };
 
 const openSettingsModal = (): void => {
@@ -1617,7 +1635,7 @@ const openSettingsModal = (): void => {
   if (elements.settingsModal.classList.contains('visible')) {
     return;
   }
-  modalReturnFocus = document.activeElement as HTMLElement | null;
+  rememberModalFocus(elements.settingsModal);
   setSettingsPanel('settingsGeneralPanel');
   syncSettingsControls();
   elements.settingsModal.classList.add('visible');
@@ -1625,12 +1643,13 @@ const openSettingsModal = (): void => {
 };
 
 const closeSettingsModal = async (): Promise<void> => {
-  await waitForAdvancedSettingsIdle();
-  elements.settingsModal.classList.remove('visible');
-  if (modalReturnFocus && typeof modalReturnFocus.focus === 'function') {
-    modalReturnFocus.focus();
-    modalReturnFocus = null;
+  try {
+    await requireSettingsFlush(RESTART_FLUSH_TIMEOUT_MS);
+  } catch (error) {
+    showStatus('error', getErrorMessage(error));
+    return;
   }
+  dismissModal(elements.settingsModal);
 };
 
 const flushLogBuffer = (): void => {
@@ -1759,7 +1778,7 @@ const openCreditsModal = async (): Promise<void> => {
   if (elements.settingsModal.classList.contains('visible')) {
     await closeSettingsModal();
   }
-  modalReturnFocus = document.activeElement as HTMLElement | null;
+  rememberModalFocus(elements.creditsModal);
   elements.creditsModal.classList.add('visible');
   focusFirstInteractiveElement(elements.creditsModal);
   elements.licensesList.innerHTML = '<div class="license-item">Loading credits...</div>';
@@ -1799,11 +1818,7 @@ const openCreditsModal = async (): Promise<void> => {
 };
 
 const closeCreditsModal = (): void => {
-  elements.creditsModal.classList.remove('visible');
-  if (modalReturnFocus && typeof modalReturnFocus.focus === 'function') {
-    modalReturnFocus.focus();
-    modalReturnFocus = null;
-  }
+  dismissModal(elements.creditsModal);
 };
 
 let conversionMenuStateTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1824,15 +1839,7 @@ const syncConversionMenuState = (): void => {
   }, 0);
 };
 
-const hasBlockingModalForShortcuts = (): boolean => {
-  return (
-    isSetupWizardBlockingUi() ||
-    elements.settingsModal.classList.contains('visible') ||
-    elements.dynamicModal.classList.contains('visible') ||
-    elements.logsModal.classList.contains('visible') ||
-    elements.creditsModal.classList.contains('visible')
-  );
-};
+const hasBlockingModalForShortcuts = (): boolean => Boolean(getTopVisibleModal());
 
 const openLogsModal = (): void => {
   if (isSetupWizardBlockingUi()) {
@@ -1846,25 +1853,42 @@ const openLogsModal = (): void => {
     return;
   }
   flushLogBuffer();
-  modalReturnFocus = document.activeElement as HTMLElement | null;
+  rememberModalFocus(elements.logsModal);
   elements.logsModal.classList.add('visible');
   focusFirstInteractiveElement(elements.logsModal);
 };
 
-const handleAppMenuAction = (event: { action: string; payload?: { paths?: string[] } }): void => {
+const pendingOpenedFiles = new Set<string>();
+
+const drainOpenedFiles = (): void => {
+  if (!pendingOpenedFiles.size || getTopVisibleModal() || isConverting || conversionStarting)
+    return;
+  const paths = [...pendingOpenedFiles];
+  pendingOpenedFiles.clear();
+  void handleFileSelect(paths).catch((error: unknown) =>
+    showStatus('error', getErrorMessage(error))
+  );
+};
+
+export const handleAppMenuAction = (event: {
+  action: string;
+  payload?: { paths?: string[] };
+}): void => {
   switch (event.action) {
     case 'open-settings':
       if (!hasBlockingModalForShortcuts()) {
         openSettingsModal();
       }
       break;
+    case 'pick-files':
+      if (!hasBlockingModalForShortcuts()) void openFilePicker();
+      break;
+    case 'check-updates':
+      void api.checkForUpdates().catch((err: unknown) => showStatus('error', getErrorMessage(err)));
+      break;
     case 'open-files':
-      if (getTopVisibleModal()) {
-        return;
-      }
-      if (event.payload?.paths && event.payload.paths.length > 0) {
-        void handleFileSelect(event.payload.paths);
-      }
+      for (const path of event.payload?.paths ?? []) pendingOpenedFiles.add(path);
+      drainOpenedFiles();
       break;
     case 'start-conversion':
       if (
@@ -1892,6 +1916,11 @@ const handleAppMenuAction = (event: { action: string; payload?: { paths?: string
         });
       }
       break;
+    case 'install-update':
+      void requireSettingsFlush(RESTART_FLUSH_TIMEOUT_MS)
+        .then(() => api.installUpdate())
+        .catch((error: unknown) => showStatus('error', getErrorMessage(error)));
+      break;
     case 'show-logs':
       openLogsModal();
       break;
@@ -1908,18 +1937,23 @@ const handleAppMenuAction = (event: { action: string; payload?: { paths?: string
   }
 };
 
-const setupAppMenuActions = (): void => {
-  api.onAppMenuAction(handleAppMenuAction);
+const setupAppMenuActions = async (): Promise<void> => {
+  const observer = new MutationObserver(drainOpenedFiles);
+  document.querySelectorAll('.modal-overlay').forEach((overlay) => {
+    observer.observe(overlay, { attributes: true, attributeFilter: ['class', 'hidden'] });
+  });
+  await api.onAppMenuAction(handleAppMenuAction);
 };
 
-// Native asks for a flush before closing; it force-closes if we are late.
+// A timed-out flush requires an explicit discard decision in the native window.
 const setupCloseFlush = (): void => {
   api.onPrepareForClose((generation) => {
     void (async () => {
       try {
-        await flushSettingsSaves(CLOSE_FLUSH_TIMEOUT_MS);
-      } catch {
-        // close anyway; failed saves were already reported
+        await requireSettingsFlush(CLOSE_FLUSH_TIMEOUT_MS);
+      } catch (error) {
+        showStatus('error', getErrorMessage(error));
+        return;
       }
       try {
         await api.notifySettingsFlushed(generation);
@@ -2071,7 +2105,7 @@ const init = async () => {
     await loadSettings();
     setupEventListeners();
     setupKeyboardShortcuts();
-    setupAppMenuActions();
+    await setupAppMenuActions();
     await loadPresets();
   } catch (error) {
     showStartupFailure(error);
@@ -2263,10 +2297,22 @@ const loadVersion = async () => {
 };
 
 const applyUpdateVisibility = async () => {
-  // Store builds update outside the app and hide the UI. Flatpak keeps it: the backend
-  // answers a manual check with a notice and refuses download/install.
+  // Managed distributions receive updates through their package manager.
   const distributionChannel = await api.getDistributionChannel();
-  const updatesDisabled = distributionChannel === 'msstore';
+  const updatesDisabled = distributionChannel === 'msstore' || distributionChannel === 'flatpak';
+  if (updatesDisabled) {
+    const select = document.querySelector<HTMLSelectElement>('#wizardUpdateChannelSelect');
+    if (select) {
+      select.disabled = true;
+      select.closest<HTMLElement>('.settings-row')?.classList.add('u-hidden');
+      const description = select.closest('section')?.querySelector('.setup-wizard-muted');
+      if (description)
+        description.textContent =
+          distributionChannel === 'flatpak'
+            ? 'Install updates through your Flatpak software manager.'
+            : 'Install updates through Microsoft Store.';
+    }
+  }
   const updateChannelSetting = document.getElementById('updateChannelSetting');
   if (updatesDisabled) {
     elements.checkUpdateBtn.classList.add('u-hidden');
@@ -2390,11 +2436,7 @@ const setupKeyboardShortcuts = () => {
         return;
       }
       if (topModal === elements.logsModal) {
-        elements.logsModal.classList.remove('visible');
-        if (modalReturnFocus && typeof modalReturnFocus.focus === 'function') {
-          modalReturnFocus.focus();
-          modalReturnFocus = null;
-        }
+        dismissModal(elements.logsModal);
         return;
       }
       if (topModal === elements.creditsModal) {
@@ -2943,7 +2985,7 @@ const setupEventListeners = () => {
     showModal({
       title: 'Trash originals after conversion?',
       message:
-        'Every successful conversion, including each file in a batch, will move the source file to the system trash. Files stay recoverable until the trash is emptied.',
+        'CONV2 checks the entire output before moving the original to the system trash. If verification fails, the original stays in place. To restore a trashed file, move it from the trash to its original folder.',
       confirmText: 'Enable',
       cancelText: 'Keep originals',
       confirmClass: 'btn-danger',
@@ -3076,20 +3118,12 @@ const setupEventListeners = () => {
   });
 
   elements.closeLogs.addEventListener('click', () => {
-    elements.logsModal.classList.remove('visible');
-    if (modalReturnFocus && typeof modalReturnFocus.focus === 'function') {
-      modalReturnFocus.focus();
-      modalReturnFocus = null;
-    }
+    dismissModal(elements.logsModal);
   });
 
   elements.logsModal.addEventListener('click', (e) => {
     if (e.target === elements.logsModal) {
-      elements.logsModal.classList.remove('visible');
-      if (modalReturnFocus && typeof modalReturnFocus.focus === 'function') {
-        modalReturnFocus.focus();
-        modalReturnFocus = null;
-      }
+      dismissModal(elements.logsModal);
     }
   });
 
@@ -3175,14 +3209,13 @@ const setupEventListeners = () => {
       confirmClass: 'btn-danger',
       onConfirm: async () => {
         try {
-          // Queued saves must land before the reset; unsent edits are discarded by it.
+          document.body.inert = true;
           cancelAdvancedSettingsDebounce();
-          await drainSettingsSaves(RESTART_FLUSH_TIMEOUT_MS);
+          await requireSettingsFlush(RESTART_FLUSH_TIMEOUT_MS);
           await api.resetSettings();
-          cancelAdvancedSettingsDebounce();
-          await drainSettingsSaves(RESTART_FLUSH_TIMEOUT_MS);
           await api.restartApp();
         } catch (err) {
+          document.body.inert = false;
           showStatus('error', `Failed to reset settings: ${getErrorMessage(err)}`);
         }
       },
@@ -3193,7 +3226,7 @@ const setupEventListeners = () => {
     if (updateReadyToInstall) {
       updateReadyToInstall = false;
       setCheckUpdateButtonState(getInstallingUpdateButtonHTML(), true);
-      void flushSettingsSaves(RESTART_FLUSH_TIMEOUT_MS)
+      void requireSettingsFlush(RESTART_FLUSH_TIMEOUT_MS)
         .then(() => api.installUpdate())
         .catch((err: unknown) => {
           updateReadyToInstall = true;
@@ -3383,7 +3416,7 @@ const setupEventListeners = () => {
     },
     saveSettings: async (partial) => {
       const { updateChannel, ...patch } = partial;
-      const handles: SettingsSaveHandle[] = [];
+      const handles: SettingsSaveHandle<unknown>[] = [];
       if (Object.keys(patch).length > 0) {
         handles.push(queueSettingsSave(patch));
       }
@@ -3624,6 +3657,7 @@ const resolvePreferredGpuVendor = async (
 };
 
 const finishConversionUi = () => {
+  queueMicrotask(drainOpenedFiles);
   isConverting = false;
   cancelRequested = false;
   elements.progressContainer.classList.remove('visible');
@@ -3690,7 +3724,7 @@ const presentBatchOutcome = (
   const wasCancelled =
     cancelRequested || snapshot?.items.some((item) => item.status === 'cancelled');
   finishConversionUi();
-  renderConversionQueue(null);
+  renderConversionQueue(snapshot);
 
   if (unexpectedError) {
     showStatus('error', `Conversion failed: ${unexpectedError}`);

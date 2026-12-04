@@ -662,9 +662,7 @@ pub(crate) fn install_appimage_at(
     }))
 }
 
-/// Move the already-validated old image to a recoverable path, then atomically
-/// rename the already-validated stage into place. `rename` is injectable for
-/// deterministic rollback-failure verification.
+/// Keep the old inode reachable throughout the atomic replacement.
 pub(crate) fn replace_appimage_with_backup(
     extract_path: &Path,
     staged_path: &Path,
@@ -688,22 +686,21 @@ pub(crate) fn replace_appimage_with_backup(
             "private AppImage recovery path already exists",
         ));
     }
-    rename(extract_path, &backup_path)?;
-
-    if let Err(swap_error) = rename(staged_path, extract_path) {
-        if fs::symlink_metadata(extract_path).is_ok() {
-            return Err(io::Error::other(format!(
-                "AppImage replacement failed ({swap_error}); live path is occupied and the previous image backup is retained at {}",
-                backup_path.display()
-            )));
+    if fs::hard_link(extract_path, &backup_path).is_err() {
+        let input = fs::File::open(extract_path)?;
+        let mut copy = fs::File::create_new(&backup_path)?;
+        let copied = std::io::copy(&mut &input, &mut copy)
+            .and_then(|_| copy.set_permissions(live_metadata.permissions()))
+            .and_then(|()| copy.sync_all());
+        if let Err(error) = copied {
+            let _ = fs::remove_file(&backup_path);
+            return Err(error);
         }
-        return match rename(&backup_path, extract_path) {
-            Ok(()) => Err(swap_error),
-            Err(restore_error) => Err(io::Error::other(format!(
-                "AppImage replacement failed ({swap_error}); restoring the previous image failed ({restore_error}); backup retained at {}",
-                backup_path.display()
-            ))),
-        };
+    }
+    fs::File::open(work_directory)?.sync_all()?;
+    if let Err(error) = rename(staged_path, extract_path) {
+        fs::remove_file(&backup_path)?;
+        return Err(error);
     }
 
     match validate_appimage_file(extract_path) {
@@ -711,6 +708,9 @@ pub(crate) fn replace_appimage_with_backup(
             if installed_metadata.dev() == staged_metadata.dev()
                 && installed_metadata.ino() == staged_metadata.ino() =>
         {
+            if let Some(parent) = extract_path.parent() {
+                fs::File::open(parent)?.sync_all()?;
+            }
             Ok(backup_path)
         }
         validation => {
@@ -720,15 +720,8 @@ pub(crate) fn replace_appimage_with_backup(
             };
             let live_after = fs::symlink_metadata(extract_path).ok();
             if live_after.as_ref().is_some_and(|metadata| {
-                metadata.dev() == staged_metadata.dev() && metadata.ino() == staged_metadata.ino()
+                metadata.dev() != staged_metadata.dev() || metadata.ino() != staged_metadata.ino()
             }) {
-                if let Err(remove_error) = fs::remove_file(extract_path) {
-                    return Err(io::Error::other(format!(
-                        "installed AppImage validation failed ({primary_error}); removing it failed ({remove_error}); backup retained at {}",
-                        backup_path.display()
-                    )));
-                }
-            } else if live_after.is_some() {
                 return Err(io::Error::other(format!(
                     "installed AppImage validation failed ({primary_error}); live path changed and backup retained at {}",
                     backup_path.display()
@@ -1057,39 +1050,29 @@ mod tests {
 
         let backup_directory = directory.join("work-restore");
         fs::create_dir(&backup_directory).unwrap();
-        let mut renames = 0;
         let error = super::replace_appimage_with_backup(
-            &live,
-            &stage,
-            &backup_directory,
-            |from: &Path, to: &Path| {
-                renames += 1;
-                if renames == 2 {
-                    return Err(std::io::Error::other("forced staged rename failure"));
-                }
-                fs::rename(from, to)
+            &live, &stage, &backup_directory, |_, dest| {
+                assert_eq!(fs::read(dest)?, old);
+                Err(std::io::Error::other("forced staged rename failure"))
             },
-        )
-        .unwrap_err();
+        ).unwrap_err();
         assert!(error.to_string().contains("forced staged rename failure"));
         assert_eq!(fs::read(&live).unwrap(), old);
+        assert!(!backup_directory.join("current_app.AppImage").exists());
 
         let backup_directory = directory.join("work-retain");
         fs::create_dir(&backup_directory).unwrap();
-        let mut renames = 0;
+        let mut installed = false;
         let error = super::replace_appimage_with_backup(
-            &live,
-            &stage,
-            &backup_directory,
-            |from: &Path, to: &Path| {
-                renames += 1;
-                if renames == 2 || renames == 3 {
-                    return Err(std::io::Error::other("forced swap and restore failure"));
-                }
-                fs::rename(from, to)
+            &live, &stage, &backup_directory, |from, dest| {
+                if installed { return Err(std::io::Error::other("forced restore failure")); }
+                assert_eq!(fs::read(dest)?, old);
+                fs::rename(from, dest)?;
+                fs::set_permissions(dest, fs::Permissions::from_mode(0o600))?;
+                installed = true;
+                Ok(())
             },
-        )
-        .unwrap_err();
+        ).unwrap_err();
         assert!(error.to_string().contains("backup retained at "));
         let backup = error
             .to_string()

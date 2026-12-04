@@ -17,6 +17,7 @@ type Plain = Record<string, unknown>;
 
 let revision = 0;
 let pending = 0;
+let failedSaves = 0;
 let chain: Promise<void> = Promise.resolve();
 const keyRevisions = new Map<string, number>();
 let committed: Plain = {};
@@ -71,7 +72,9 @@ export const enqueueSettingsTask = <T>(
   chain = done
     .then(
       () => undefined,
-      () => undefined
+      () => {
+        failedSaves += 1;
+      }
     )
     .then(() => {
       pending -= 1;
@@ -95,6 +98,7 @@ export const hasPendingSettingsSaves = (): boolean => pending > 0;
 
 /** Waits for the queue to empty; false when `timeoutMs` ran out first. */
 export const drainSettingsSaves = async (timeoutMs: number): Promise<boolean> => {
+  const failuresAtStart = failedSaves;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<boolean>((resolve) => {
     timer = setTimeout(() => resolve(false), timeoutMs);
@@ -103,6 +107,7 @@ export const drainSettingsSaves = async (timeoutMs: number): Promise<boolean> =>
     while (pending > 0) {
       await chain;
     }
+    if (failedSaves !== failuresAtStart) throw new Error('A settings change could not be saved.');
     return true;
   })();
   try {

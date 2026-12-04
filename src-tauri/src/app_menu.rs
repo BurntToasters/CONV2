@@ -81,11 +81,15 @@ pub fn deliver(app: &AppHandle, action: &str, payload: Option<Value>) {
         ));
     }
     let body = event_body(action, payload);
-    if crate::constants::MAIN_READY.load(Ordering::SeqCst) {
-        crate::app_state::emit("app-menu-action", body);
-    } else if let Ok(mut pending) = PENDING_MENU_ACTIONS.lock() {
+    let mut pending = PENDING_MENU_ACTIONS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if !crate::constants::MAIN_READY.load(Ordering::SeqCst) {
         pending.push(body);
+        return;
     }
+    drop(pending);
+    crate::app_state::emit("app-menu-action", body);
 }
 
 pub fn flush_pending_menu_actions(_app: &AppHandle) {
@@ -268,7 +272,14 @@ mod mac {
             OPEN_FILES => {
                 let handle = app.clone();
                 std::thread::spawn(move || {
-                    let paths = crate::platform::pick_video_files(&handle);
+                    let paths = match crate::platform::pick_video_files(&handle) {
+                        Ok(paths) => paths,
+                        Err(reason) => {
+                            use tauri_plugin_dialog::DialogExt;
+                            handle.dialog().message(reason).show(|_| {});
+                            return;
+                        }
+                    };
                     if !paths.is_empty() {
                         deliver(&handle, OPEN_FILES, Some(json!({ "paths": paths })));
                     }
@@ -280,9 +291,7 @@ mod mac {
                 });
             }
             INSTALL_UPDATE => {
-                tauri::async_runtime::spawn(async {
-                    let _ = crate::updater::install_update().await;
-                });
+                deliver(app, INSTALL_UPDATE, None);
             }
             HELP => {
                 let _ = app.opener().open_url(HELP_URL, None::<&str>);

@@ -1,7 +1,7 @@
 name: CI
 
 # Pull requests prove candidate changes. Pushes prove the exact post-merge tips
-# of the protected release branches without duplicating every PR branch update.
+# of release and migration branches. Feature branches run only on PRs.
 # Jobs run tests and smoke builds, not signed release artifacts (never
 # npm run release:*).
 #
@@ -14,7 +14,7 @@ name: CI
 
 on:
   push:
-    branches: [main, beta]
+    branches: [main, beta] # CI only runs on main and beta branches. This is to save on minutes and avoid running CI on feature branches that are not yet ready for review.
   pull_request:
     branches: [main, beta]
   schedule:
@@ -304,6 +304,12 @@ jobs:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
       - run: npm ci --ignore-scripts
       - run: node scripts/npm-audit-signatures.cjs
+      - name: Verify Windows signer input selection with a recording signer
+        run: node scripts/e2e-windows-signing.mjs
+      - name: Check extracted notices against release inputs
+        run: node scripts/e2e-packaged-notices.mjs
+      - name: Verify atomic FFmpeg refresh with fixture sidecars
+        run: npm run test:e2e:ffmpeg-refresh
       - name: npm audit - production
         run: npm audit --omit=dev --audit-level=high
       - name: npm audit - reviewed dev toolchain

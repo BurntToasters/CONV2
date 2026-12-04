@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-const STAGE_PREFIX: &str = ".conv2-stage-";
+const STAGE_PREFIX: &str = ".conv2-stage-v2-";
+const LEASE: &[u8] = b"CONV2 stage v2\n";
 const STAGE_FILE_STEM: &str = "output";
 /// Attempts per candidate name for errors other than "already exists".
 const INSTALL_ATTEMPTS: u32 = 3;
@@ -26,41 +27,48 @@ static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// `retry_pending_removals`.
 static PENDING_REMOVALS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+pub(super) fn private_directory(parent: &Path, prefix: &str) -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir_in(parent)
+}
+
 /// A private staging area for one FFmpeg attempt. FFmpeg writes here only;
 /// the result is installed under a free public name after verification.
 pub struct StagedOutput {
     dir: PathBuf,
     file: PathBuf,
     keep: bool,
+    lease: Option<std::fs::File>,
 }
 
 impl StagedOutput {
     pub fn create(output_dir: &Path, extension: &str) -> Result<Self, String> {
-        for _ in 0..64 {
-            let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let dir = output_dir.join(format!("{STAGE_PREFIX}{}-{sequence}", std::process::id()));
-            match create_private_dir(&dir) {
-                Ok(()) => {
-                    set_hidden(&dir, true);
-                    return Ok(Self {
-                        file: dir.join(format!("{STAGE_FILE_STEM}.{extension}")),
-                        dir,
-                        keep: false,
-                    });
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => {
-                    return Err(format!(
-                        "Could not create staging directory {}: {error}",
-                        dir.display()
-                    ))
-                }
-            }
-        }
-        Err(format!(
-            "Could not create a staging directory in {}",
-            output_dir.display()
-        ))
+        use std::io::Write;
+        let stage = private_directory(output_dir, STAGE_PREFIX)
+            .map_err(|e| format!("Could not create private stage: {e}"))?;
+        let mut lock =
+            std::fs::File::create_new(stage.path().join("lease")).map_err(|e| e.to_string())?;
+        // An unlocked or unsupported lease must never authorize a later sweep.
+        let lease = if lock.try_lock().is_ok() {
+            lock.write_all(LEASE).map_err(|e| e.to_string())?;
+            Some(lock)
+        } else {
+            None
+        };
+        let dir = stage.keep();
+        set_hidden(&dir, true);
+        Ok(Self {
+            file: dir.join(format!("{STAGE_FILE_STEM}.{extension}")),
+            dir,
+            keep: false,
+            lease,
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -130,7 +138,7 @@ impl StagedOutput {
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        match std::fs::rename(&self.dir, &recovered) {
+        match install_no_replace(&self.dir, &recovered) {
             Ok(()) => {
                 set_hidden(&recovered, false);
                 recovered.join(self.file.file_name().unwrap_or_default())
@@ -142,6 +150,7 @@ impl StagedOutput {
 
 impl Drop for StagedOutput {
     fn drop(&mut self) {
+        drop(self.lease.take());
         if !self.keep && !remove_dir_retrying(&self.dir, DROP_REMOVE_BACKOFF) {
             // Held open (antivirus, indexer): retry at batch end.
             PENDING_REMOVALS
@@ -183,7 +192,7 @@ pub fn retry_pending_removals() {
     for dir in pending {
         if !remove_dir_retrying(&dir, BATCH_END_REMOVE_BACKOFF) {
             crate::logging::warn(&format!(
-                "Could not remove staging directory {}; it is cleaned up on next launch.",
+                "Could not remove staging directory {}; will retry at batch end.",
                 dir.display()
             ));
             remaining.push(dir);
@@ -194,18 +203,6 @@ pub fn retry_pending_removals() {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .extend(remaining);
-    }
-}
-
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new().mode(0o700).create(path)
-    }
-    #[cfg(not(unix))]
-    {
-        std::fs::create_dir(path)
     }
 }
 
@@ -239,7 +236,7 @@ fn set_hidden(path: &Path, hidden: bool) {
 /// Atomically move `staged` to `destination`, failing with `AlreadyExists`
 /// instead of replacing anything.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn install_no_replace(staged: &Path, destination: &Path) -> std::io::Result<()> {
+pub(super) fn install_no_replace(staged: &Path, destination: &Path) -> std::io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let from = std::ffi::CString::new(staged.as_os_str().as_bytes())
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
@@ -265,7 +262,7 @@ fn install_no_replace(staged: &Path, destination: &Path) -> std::io::Result<()> 
     let error = std::io::Error::last_os_error();
     match error.raw_os_error() {
         // The filesystem lacks the no-replace flag: hard-link (atomic, fails
-        // if the name exists), or reserve the name and rename over it.
+        // if the name exists). Preserve the stage if that also fails.
         Some(code)
             if code == libc::ENOTSUP
                 || code == libc::EOPNOTSUPP
@@ -280,27 +277,13 @@ fn install_no_replace(staged: &Path, destination: &Path) -> std::io::Result<()> 
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn install_without_flag(staged: &Path, destination: &Path) -> std::io::Result<()> {
-    match std::fs::hard_link(staged, destination) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(staged);
-            return Ok(());
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Err(error),
-        Err(_) => {}
-    }
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
-    let result = std::fs::rename(staged, destination);
-    if result.is_err() && std::fs::metadata(destination).is_ok_and(|meta| meta.len() == 0) {
-        let _ = std::fs::remove_file(destination);
-    }
-    result
+    std::fs::hard_link(staged, destination)?;
+    let _ = std::fs::remove_file(staged);
+    Ok(())
 }
 
 #[cfg(windows)]
-fn install_no_replace(staged: &Path, destination: &Path) -> std::io::Result<()> {
+pub(super) fn install_no_replace(staged: &Path, destination: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
     let from: Vec<u16> = staged.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -319,94 +302,54 @@ fn install_no_replace(staged: &Path, destination: &Path) -> std::io::Result<()> 
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn install_no_replace(staged: &Path, destination: &Path) -> std::io::Result<()> {
+pub(super) fn install_no_replace(staged: &Path, destination: &Path) -> std::io::Result<()> {
     std::fs::hard_link(staged, destination)?;
     let _ = std::fs::remove_file(staged);
     Ok(())
 }
 
-/// `.conv2-stage-<pid>-<seq>` -> pid; any other name is not ours.
-fn stage_pid(name: &str) -> Option<u32> {
-    let rest = name.strip_prefix(STAGE_PREFIX)?;
-    let (pid, sequence) = rest.split_once('-')?;
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    if !digits(pid) || !digits(sequence) {
-        return None;
-    }
-    pid.parse().ok()
-}
-
-/// Conservative liveness: anything uncertain counts as alive.
-fn pid_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        let Ok(pid) = libc::pid_t::try_from(pid) else {
-            return true;
-        };
-        if pid <= 0 {
-            return true;
-        }
-        // SAFETY: signal 0 only checks that the process exists.
-        if unsafe { libc::kill(pid, 0) } == 0 {
-            return true;
-        }
-        std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
-        use windows_sys::Win32::System::Threading::{
-            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        const STILL_ACTIVE: u32 = 259;
-        // SAFETY: plain handle queries; the handle is closed on every path.
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle.is_null() {
-                return GetLastError() == ERROR_ACCESS_DENIED;
-            }
-            let mut code = 0u32;
-            let known = GetExitCodeProcess(handle, &mut code) != 0;
-            CloseHandle(handle);
-            !known || code == STILL_ACTIVE
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = pid;
-        true
-    }
-}
-
-/// Removes `.conv2-stage-*` directories left by a CONV2 process that is no
-/// longer running. Only the exact stage name, real directories holding plain
-/// files only, and dead (not current, not alive) PIDs are touched.
+/// Sweep only empty, recognized stages whose filesystem lease is available.
 pub fn sweep_stale(output_dir: &Path) {
+    use std::io::Read;
     let Ok(entries) = std::fs::read_dir(output_dir) else {
         return;
     };
-    let own = std::process::id();
     for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(stage_pid) else {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(STAGE_PREFIX)
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        let dir = entry.path();
+        let marker = dir.join("lease");
+        if !std::fs::symlink_metadata(&marker)
+            .is_ok_and(|m| m.is_file() && m.len() == LEASE.len() as u64)
+        {
+            continue;
+        }
+        let Ok(mut lease) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&marker)
+        else {
             continue;
         };
-        if pid == own || pid_alive(pid) {
+        if lease.try_lock().is_err() {
             continue;
         }
-        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        let mut bytes = [0; LEASE.len()];
+        if lease.read_exact(&mut bytes).is_err() || bytes != LEASE {
             continue;
         }
-        let path = entry.path();
-        let plain = std::fs::read_dir(&path).is_ok_and(|children| {
-            children
-                .flatten()
-                .all(|child| child.file_type().is_ok_and(|kind| kind.is_file()))
-        });
-        if plain && std::fs::remove_dir_all(&path).is_ok() {
-            crate::logging::warn(&format!(
-                "Removed stale staging directory {}",
-                path.display()
-            ));
+        if std::fs::read_dir(&dir)
+            .is_ok_and(|mut files| files.all(|item| item.is_ok_and(|v| v.file_name() == "lease")))
+        {
+            let _ = std::fs::remove_file(marker);
+            drop(lease);
+            let _ = std::fs::remove_dir(dir);
         }
     }
 }

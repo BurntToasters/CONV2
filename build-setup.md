@@ -57,6 +57,12 @@ The Mac App Store is not part of 2.0. It is tracked in
   `build:linux:arm64`) stays for future use and is not part of the release
   matrix.
 
+For each public AppImage, retain the authenticated build-machine inventory of
+Tauri bundling helpers, their source revisions and SHA-256 digests with the
+exact CLI lockfile, build revision and resulting AppImage digest. Verify the
+inventory against the approved builder before packaging. The package verifier
+extracts the final SquashFS data using `unsquashfs` from `squashfs-tools`.
+
 ## Rust toolchain policy
 
 CONV2 builds with the Rust version pinned in `rust-toolchain.toml`, used by CI,
@@ -82,10 +88,11 @@ each release machine needs `FFMPEG_DL_SERVER` in `.env` and 7-Zip (`7zz` or
 `7z` on `PATH`, or the default 7-Zip install on Windows).
 
 When the FFmpeg builder publishes new binaries, run `npm run get:ffmpeg:update`.
-It backs up `resources/ffmpeg/`, downloads all six targets, regenerates and
-re-verifies the checksums, prints the hash diff, and restores the backup on any
-failure or Ctrl+C. Cross-check a few hashes, then commit
-`resources/ffmpeg/checksums.json`.
+The preview stores the six target pairs in a private review directory and
+prints their SHA-256 manifest. Compare all twelve digests with the builder's
+published values. Run the printed `--confirm-digests=<manifest-sha256>` command
+to verify and install precisely those reviewed bytes. Commit the manifest and
+matching source/notice records together.
 
 `npm run prepare:rust-tests` (development and CI) writes non-functional FFmpeg
 stubs when FFmpeg is absent. `build.rs` re-hashes the prepared sidecars and
@@ -96,16 +103,8 @@ compile smoke and is rejected for stable releases.
 ## Updater signing key
 
 `src-tauri/tauri.conf.json` carries the updater public key in
-`plugins.updater.pubkey`. It currently holds the placeholder
-`REPLACE_WITH_CONV2_MINISIGN_PUBKEY`, so no release can be signed until the
-real key is generated:
-
-```sh
-npx tauri signer generate -w ~/.tauri/conv2.key
-```
-
-Put the printed public key in `plugins.updater.pubkey`, and set
-`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in `.env`
+`plugins.updater.pubkey`. Use the existing matching signing key from release custody.
+Set `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
 on every release machine. `release:sign:gpg` checks each `.sig` against the
 configured public key, so a mismatched key fails before anything is uploaded.
 Keep the key distinct from any other project's.
@@ -115,7 +114,10 @@ Keep the key distinct from any other project's.
 `npm run licenses:cargo` writes the packaged Cargo license data and an exact
 unresolved-package report. Every prerelease and stable release runs
 `npm run release:licenses`, which uses `licenses:cargo:strict` and fails until
-every dependency has a verified license notice.
+every dependency has a verified license notice. For selectors, the generator
+includes the notice from the crate’s own source and the full matching
+[Mozilla Public License 2.0](https://www.mozilla.org/en-US/MPL/2.0/).
+Packaged builds check the rendered notices against those inputs.
 
 ## Verify the toolchain
 

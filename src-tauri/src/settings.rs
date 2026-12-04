@@ -359,18 +359,27 @@ fn normalize_h265_tier(value: &Value, fallback: H265TierSettings) -> H265TierSet
     }
 }
 
+pub(crate) fn mp3_bitrate_kbps(requested: u32) -> u32 {
+    [
+        32_u32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320,
+    ]
+    .into_iter()
+    .min_by_key(|rate| rate.abs_diff(requested))
+    .unwrap_or(128)
+}
+
 fn normalize_avi_tier(value: &Value, fallback: AviTierSettings) -> AviTierSettings {
     let incoming = object(value);
     AviTierSettings {
         codec: enum_or(incoming.get("codec"), AviCodec::parse, fallback.codec),
         quality: clamp_integer(incoming.get("quality"), 1, 51, fallback.quality),
         preset: enum_or(incoming.get("preset"), VideoPreset::parse, fallback.preset),
-        audio_bitrate_kbps: clamp_integer(
+        audio_bitrate_kbps: mp3_bitrate_kbps(clamp_integer(
             incoming.get("audioBitrateKbps"),
             32,
-            512,
+            320,
             fallback.audio_bitrate_kbps,
-        ),
+        )),
         use_advanced_params: bool_or(&incoming, "useAdvancedParams", fallback.use_advanced_params),
     }
 }
@@ -933,15 +942,22 @@ fn migrate_legacy_tiers_if_needed(mut incoming: Map<String, Value>) -> Map<Strin
 
 // ── persistence ────────────────────────────────────────────────────────────
 
-fn back_up_corrupt(settings_path: &std::path::Path) {
-    let backup =
-        settings_path.with_extension(format!("json.corrupt-{}", crate::app_state::now_ms()));
-    if let Err(error) = std::fs::copy(settings_path, &backup) {
-        crate::logging::warn(&format!(
-            "Could not back up the corrupt settings file {}: {error}",
-            settings_path.display()
-        ));
+fn back_up_corrupt(path: &std::path::Path) -> bool {
+    let backup = || -> std::io::Result<()> {
+        let mut source = std::fs::File::open(path)?;
+        let mut copy = tempfile::Builder::new()
+            .prefix("settings.json.corrupt-")
+            .tempfile_in(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
+        std::io::copy(&mut source, &mut copy)?;
+        copy.as_file().sync_all()?;
+        let (_, backup_path) = copy.keep()?;
+        crate::fs_util::sync_parent_directory(&backup_path)
+    };
+    if let Err(error) = backup() {
+        block_writes(format!("Could not preserve corrupt settings: {error}"));
+        return false;
     }
+    true
 }
 
 /// Read + normalize the file. Corrupt files are backed up; an outdated schema
@@ -950,19 +966,16 @@ fn back_up_corrupt(settings_path: &std::path::Path) {
 fn read_settings_file() -> (AppSettings, bool) {
     use crate::fs_util::BoundedReadError;
     let path = settings_path();
-    let _ = std::fs::remove_file(path.with_extension("json.tmp"));
     let raw = match crate::fs_util::read_bounded_typed(&path, MAX_SETTINGS_FILE_BYTES) {
         Ok(Some(raw)) => raw,
         Ok(None) => return (default_settings(), false),
         Err(BoundedReadError::TooLarge(_)) => {
             crate::logging::warn("settings.json is larger than 2 MB; using defaults");
-            back_up_corrupt(&path);
-            return (default_settings(), true);
+            return (default_settings(), back_up_corrupt(&path));
         }
         Err(BoundedReadError::InvalidUtf8) => {
             crate::logging::warn("settings.json is not valid UTF-8; using defaults");
-            back_up_corrupt(&path);
-            return (default_settings(), true);
+            return (default_settings(), back_up_corrupt(&path));
         }
         Err(BoundedReadError::Io(error)) => {
             block_writes(format!(
@@ -975,13 +988,11 @@ fn read_settings_file() -> (AppSettings, bool) {
         Ok(value) => value,
         Err(error) => {
             crate::logging::warn(&format!("Could not parse settings.json: {error}"));
-            back_up_corrupt(&path);
-            return (default_settings(), true);
+            return (default_settings(), back_up_corrupt(&path));
         }
     };
     let Some(mut incoming) = parsed.as_object().cloned() else {
-        back_up_corrupt(&path);
-        return (default_settings(), true);
+        return (default_settings(), back_up_corrupt(&path));
     };
     let newer = incoming
         .get("settingsSchemaVersion")

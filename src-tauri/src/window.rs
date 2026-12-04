@@ -331,6 +331,7 @@ pub fn mark_main_window_ready(app: AppHandle, window: WebviewWindow) {
     }
     crate::logging::info("Main window reported ready.");
     std::thread::spawn(move || {
+        crate::updater::replay_state();
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             reveal(&window);
@@ -415,7 +416,7 @@ fn finish_close(app: &AppHandle) -> Result<(), String> {
 }
 
 /// Ask the renderer to flush pending settings, then close. A hung or dead
-/// renderer that never acknowledges is closed anyway after the timeout.
+/// renderer requires an explicit discard decision after the timeout.
 fn begin_flush_and_close(app: AppHandle) {
     let generation = {
         let _state = lock_close_state();
@@ -426,9 +427,25 @@ fn begin_flush_and_close(app: AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(SETTINGS_FLUSH_TIMEOUT);
         if consume_close_generation(generation) {
-            crate::logging::warn("Renderer did not confirm its settings flush; closing anyway.");
-            if let Err(error) = finish_close(&app) {
-                crate::logging::error(&format!("Could not close the main window: {error}"));
+            let discard = app
+                .dialog()
+                .message(
+                    "Settings have not finished saving. Close anyway and discard unsaved changes?",
+                )
+                .title("Unsaved settings")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "Discard and Close".into(),
+                    "Keep Open".into(),
+                ))
+                .blocking_show();
+            if discard {
+                if let Err(error) = finish_close(&app) {
+                    crate::logging::error(&error);
+                }
+            } else {
+                let _state = lock_close_state();
+                cancel_close_locked();
             }
         }
     });

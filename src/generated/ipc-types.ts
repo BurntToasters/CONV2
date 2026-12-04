@@ -82,7 +82,7 @@ export type ConversionProgress = { percent: number, frame: number, fps: number, 
 
 export type VideoInfo = { duration: number, size: number, width: number, height: number, codec: string, format: string, pixFmt?: string | null, colorPrimaries?: string | null, colorTransfer?: string | null, colorSpace?: string | null, colorRange?: string | null, 
 /**
- * First audio stream's codec, used for remux container compatibility.
+ * First audio stream's codec, displayed by existing clients.
  */
 audioCodec?: string | null, 
 /**

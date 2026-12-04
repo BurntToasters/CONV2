@@ -180,6 +180,17 @@ pub fn parse_video_info(json: &str) -> Option<VideoInfo> {
         color_transfer: video.and_then(|stream| pick_string(stream.get("color_transfer"))),
         color_space: video.and_then(|stream| pick_string(stream.get("color_space"))),
         color_range: video.and_then(|stream| pick_string(stream.get("color_range"))),
+        mapped_audio_codecs: streams
+            .iter()
+            .filter(|s| stream_codec_type(s) == Some("audio"))
+            .map(|s| pick_string(s.get("codec_name")).unwrap_or_else(|| "unknown".into()))
+            .collect(),
+        interlaced: matches!(
+            video
+                .and_then(|s| s.get("field_order"))
+                .and_then(Value::as_str),
+            Some("tt" | "bb" | "tb" | "bt")
+        ),
         audio_codec: audio_stream
             .and_then(Value::as_object)
             .and_then(|stream| pick_string(stream.get("codec_name"))),
@@ -537,9 +548,8 @@ mod tests {
             // where real binaries were prepared.
             return;
         }
-        let dir = std::env::temp_dir().join("conv2-media-info-test");
-        std::fs::create_dir_all(&dir).unwrap();
-        let wav = dir.join("tone.wav");
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("tone.wav");
         write_wav(&wav);
         let reservation = FILE_INFO.reserve();
         let info = probe_file(&FILE_INFO, &ffprobe, &wav.to_string_lossy(), reservation).unwrap();

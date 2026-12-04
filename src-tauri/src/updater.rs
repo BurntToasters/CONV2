@@ -229,6 +229,7 @@ struct ActiveCheck {
 }
 
 struct ActiveDownload {
+    abort: Option<tokio::sync::oneshot::Sender<()>>,
     version: String,
     /// The channel and epoch the download started under; a switch invalidates
     /// both.
@@ -323,6 +324,7 @@ enum Command {
         reply: Sender<DownloadStartReply>,
     },
     DownloadProgress {
+        epoch: u64,
         transferred: u64,
         total: u64,
     },
@@ -570,11 +572,17 @@ impl State {
                     candidates.downloaded = None;
                     self.sync_menu();
                 }
-                let message = if self.flatpak {
-                    format!("Version {version} is available. {FLATPAK_NOTICE}")
-                } else {
-                    format!("Update available: {version}")
-                };
+                if self.flatpak {
+                    self.offer = None;
+                    candidates.offer = None;
+                    self.send(
+                        UpdatePhase::NotAvailable,
+                        manual,
+                        format!("Version {version} is available. {FLATPAK_NOTICE}"),
+                    );
+                    return (FeedDecision::Done, self.end_check());
+                }
+                let message = format!("Update available: {version}");
                 self.offer = Some(version);
                 candidates.offer = Some(*update);
                 self.send(UpdatePhase::Available, manual, message);
@@ -647,6 +655,7 @@ impl State {
         }
         let epoch = self.epoch;
         self.download = Some(ActiveDownload {
+            abort: None,
             version,
             channel: read_settings().0,
             epoch,
@@ -665,7 +674,7 @@ impl State {
         let Some(active) = self.download.as_mut() else {
             return;
         };
-        if active.cancelled {
+        if active.cancelled || active.epoch != self.epoch {
             return;
         }
         let now = Instant::now();
@@ -754,6 +763,9 @@ impl State {
             return;
         }
         active.cancelled = true;
+        if let Some(abort) = active.abort.take() {
+            let _ = abort.send(());
+        }
         self.sync_menu();
         self.send(UpdatePhase::NotAvailable, true, CANCELLED_MESSAGE);
     }
@@ -795,6 +807,13 @@ impl State {
             return was_unsaved && saved.is_ok() && self.check.is_none();
         }
         self.epoch += 1;
+        if let Some(abort) = self
+            .download
+            .as_mut()
+            .and_then(|active| active.abort.take())
+        {
+            let _ = abort.send(());
+        }
         self.offer = None;
         candidates.offer = None;
         if self.downloaded.take().is_some() {
@@ -919,7 +938,11 @@ impl State {
         match outcome {
             InstallOutcome::Failed(message) => {
                 if self.downloaded.as_deref() == Some(version) {
-                    self.send(UpdatePhase::Error, true, format!("Update error: {message}"));
+                    self.send(
+                        UpdatePhase::Downloaded,
+                        true,
+                        format!("Update error: {message}. You can retry the installation."),
+                    );
                 }
             }
             InstallOutcome::Restarted => {
@@ -962,14 +985,30 @@ impl State {
                 };
                 let reply_value = match (gate, started) {
                     (DownloadGate::Start { epoch }, Some(update)) => {
-                        DownloadStartReply::Start { epoch, update }
+                        let (abort, cancelled) = tokio::sync::oneshot::channel();
+                        self.download.as_mut().expect("download just started").abort = Some(abort);
+                        DownloadStartReply::Start {
+                            epoch,
+                            update,
+                            cancelled,
+                        }
                     }
                     _ => DownloadStartReply::Terminal,
                 };
                 let _ = reply.send(reply_value);
             }
-            Command::DownloadProgress { transferred, total } => {
-                self.download_progress(transferred, total);
+            Command::DownloadProgress {
+                epoch,
+                transferred,
+                total,
+            } => {
+                if self
+                    .download
+                    .as_ref()
+                    .is_some_and(|download| download.epoch == epoch)
+                {
+                    self.download_progress(transferred, total);
+                }
             }
             Command::FinishDownload {
                 result,
@@ -1061,7 +1100,11 @@ impl State {
 /// What the download worker receives: the plugin object plus its epoch.
 #[allow(clippy::large_enum_variant)]
 enum DownloadStartReply {
-    Start { epoch: u64, update: Update },
+    Start {
+        epoch: u64,
+        update: Update,
+        cancelled: tokio::sync::oneshot::Receiver<()>,
+    },
     Terminal,
 }
 
@@ -1132,6 +1175,13 @@ fn submit_finish_install(version: String, outcome: InstallOutcome) {
 }
 
 /// The engine's current payload; the answer every command returns.
+pub fn replay_state() {
+    let payload = current_payload();
+    if payload.message.is_some() || payload.phase == UpdatePhase::Downloaded {
+        app_state::emit("update-state", payload);
+    }
+}
+
 fn current_payload() -> UpdateStatePayload {
     request(|reply| Command::CurrentState { reply }).unwrap_or_else(idle_payload)
 }
@@ -1490,23 +1540,31 @@ fn download_flow() {
     let Some(_app) = app_state::app().cloned() else {
         return;
     };
-    let (epoch, mut update) = match request(|reply| Command::BeginDownload { reply }) {
-        Some(DownloadStartReply::Start { epoch, update }) => (epoch, update),
+    let (epoch, mut update, cancelled) = match request(|reply| Command::BeginDownload { reply }) {
+        Some(DownloadStartReply::Start {
+            epoch,
+            update,
+            cancelled,
+        }) => (epoch, update, cancelled),
         _ => return,
     };
     update.timeout = Some(download_timeout());
     let mut transferred: u64 = 0;
     let mut total: u64 = 0;
-    let result = tauri::async_runtime::block_on(update.download(
-        |chunk, content_length| {
-            transferred = transferred.saturating_add(chunk as u64);
-            total = content_length.unwrap_or(0);
-            submit(Command::DownloadProgress { transferred, total });
-        },
-        || {},
-    ))
-    .map(|bytes| (bytes, update))
-    .map_err(|error| error.to_string());
+    let result = tauri::async_runtime::block_on(async {
+        tokio::select! {
+            _ = cancelled => Err(CANCELLED_MESSAGE.to_owned()),
+            result = update.download(
+            |chunk, content_length| {
+                transferred = transferred.saturating_add(chunk as u64);
+                total = content_length.unwrap_or(0);
+                submit(Command::DownloadProgress { epoch, transferred, total });
+            },
+            || {},
+        ) => result.map_err(|error| error.to_string()),
+        }
+    })
+    .map(|bytes| (bytes, update));
     let _ = request(|reply| Command::FinishDownload {
         result,
         epoch,
@@ -1517,6 +1575,7 @@ fn download_flow() {
 enum InstallExit {
     /// Conversions still run; the engine already emitted a notice.
     Busy,
+    Failed(String),
     Done(UpdateStatePayload),
 }
 
@@ -1551,8 +1610,8 @@ fn install_flow() -> InstallExit {
     if !already_installed {
         e2e_hold(|config| config.install_write_hold_ms);
         if let Err(message) = install_bytes(&update, bytes.as_slice()) {
-            submit_finish_install(version.clone(), InstallOutcome::Failed(message));
-            return InstallExit::Done(current_payload());
+            submit_finish_install(version.clone(), InstallOutcome::Failed(message.clone()));
+            return InstallExit::Failed(message);
         }
         let written = request(|reply| Command::InstallWritten {
             version: version.clone(),
@@ -1560,11 +1619,9 @@ fn install_flow() -> InstallExit {
         });
         if !written.unwrap_or(false) {
             // Always clear `installing`, even if the download vanished.
-            submit_finish_install(
-                version,
-                InstallOutcome::Failed("The downloaded update changed during install.".into()),
-            );
-            return InstallExit::Done(current_payload());
+            let message = "The downloaded update changed during install.".to_string();
+            submit_finish_install(version, InstallOutcome::Failed(message.clone()));
+            return InstallExit::Failed(message);
         }
     }
     // Windows installers exit inside install_bytes; elsewhere this restarts,
@@ -1575,8 +1632,8 @@ fn install_flow() -> InstallExit {
             InstallExit::Done(current_payload())
         }
         Err(message) => {
-            submit_finish_install(version, InstallOutcome::Failed(message));
-            InstallExit::Done(current_payload())
+            submit_finish_install(version, InstallOutcome::Failed(message.clone()));
+            InstallExit::Failed(message)
         }
     }
 }
@@ -1680,14 +1737,21 @@ pub async fn download_update() -> IpcResult<UpdateStatePayload> {
 #[tauri::command]
 pub async fn install_update() -> IpcResult<UpdateStatePayload> {
     match tauri::async_runtime::spawn_blocking(install_flow).await {
+        Ok(InstallExit::Failed(message)) => ipc::err(INTERNAL_ERROR, message),
         Ok(InstallExit::Busy) => ipc::err(INTERNAL_ERROR, BUSY_CONVERSIONS_MESSAGE),
+        Ok(InstallExit::Done(payload)) if payload.phase == UpdatePhase::Error => ipc::err(
+            INTERNAL_ERROR,
+            payload
+                .message
+                .as_deref()
+                .unwrap_or("Update installation failed."),
+        ),
         Ok(InstallExit::Done(payload)) => ipc::ok(payload),
         Err(error) => ipc::err(INTERNAL_ERROR, format!("Update install stopped: {error}")),
     }
 }
 
-/// `cancel-update-download`: aborts the active download. The plugin cannot
-/// stop an HTTP transfer, so the result is discarded when it lands.
+/// Cancel the active HTTP transfer and fence its pending events.
 #[tauri::command]
 pub async fn cancel_update_download() -> IpcResult<UpdateStatePayload> {
     match tauri::async_runtime::spawn_blocking(|| {
@@ -2054,6 +2118,7 @@ mod tests {
         let mut state = State::default();
         let mut candidates = Candidates::default();
         state.download = Some(ActiveDownload {
+            abort: None,
             version: "2.1.0".into(),
             channel: UpdateChannel::Auto,
             epoch: 0,

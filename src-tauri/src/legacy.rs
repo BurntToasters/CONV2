@@ -99,23 +99,19 @@ fn candidate_dirs(app: &AppHandle) -> Vec<PathBuf> {
 /// v2's sandboxed `config_dir` can miss v1 data: the v1 Flatpak
 /// (`com.burnttoasters.conv2`), the host `~/.config`, and the v1 Mac App Store
 /// container (v1's `mas` target kept the appId). Resolved from the real home.
-#[allow(unused_variables, unused_mut)]
-fn sandbox_dirs(home: &Path) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    #[cfg(target_os = "linux")]
-    {
-        dirs.push(
-            home.join(".var/app/com.burnttoasters.conv2/config")
-                .join(LEGACY_FOLDER),
-        );
-        dirs.push(home.join(".config").join(LEGACY_FOLDER));
-    }
-    #[cfg(target_os = "macos")]
-    dirs.push(
-        home.join("Library/Containers/com.burnttoasters.conv2/Data/Library/Application Support")
+fn sandbox_dirs(_home: &Path) -> Vec<PathBuf> {
+    vec![
+        #[cfg(target_os = "linux")]
+        _home
+            .join(".var/app/com.burnttoasters.conv2/config")
             .join(LEGACY_FOLDER),
-    );
-    dirs
+        #[cfg(target_os = "linux")]
+        _home.join(".config").join(LEGACY_FOLDER),
+        #[cfg(target_os = "macos")]
+        _home
+            .join("Library/Containers/com.burnttoasters.conv2/Data/Library/Application Support")
+            .join(LEGACY_FOLDER),
+    ]
 }
 
 /// The Microsoft Store (MSIX) build of CONV2 1.x had its %APPDATA% writes

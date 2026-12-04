@@ -53,15 +53,6 @@ breaks the staple.
 and `spctl` pass on the final app, and `scripts/zip-macos.js` checks each
 sidecar against its own expected entitlements.
 
-## Accessibility: Convert button contrast
+## Accessibility
 
-The E2E axe audit pins two known findings: white text on the Convert button is
-about 3.1:1 in the dark theme and about 4.0:1 in the midnight-blue theme, below
-the 4.5:1 AA minimum. CONV2 1 shipped the same accent colors.
-
-**Plan.** Darken the accent used behind the Convert button text in those two
-themes, or use dark text on it.
-
-**Acceptance.** Remove the entries from `KNOWN` in the accessibility scenario of
-`e2e/specs/main.spec.js`; the audit then fails on any violation in all four
-themes.
+The Convert button uses theme-specific text colors. The E2E accessibility check requires zero axe violations across all four themes.

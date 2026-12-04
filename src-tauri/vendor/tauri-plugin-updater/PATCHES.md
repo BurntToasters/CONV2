@@ -29,7 +29,7 @@ reason (`.github/dependabot.yml`).
 `.cargo_vcs_info.json` are byte-identical to upstream 2.14.1. Upstream 2.14.x
 excludes `guest-js/`, `package.json`, `rollup.config.js`, `tsconfig.json` and
 `banner.png` from the crate, so they are not vendored any more.
-CONV2 changes are under `src/`, plus one dependency in `Cargo.toml`.
+CONV2 changes are under `src/` and the target dependencies in `Cargo.toml`.
 `CONV2.patch` is the complete diff (upstream crate to vendored crate),
 excluding `target/`, `Cargo.lock`, `.cargo-ok`, `.cargo_vcs_info.json`,
 `PATCHES.md` and `CONV2.patch`.
@@ -45,7 +45,7 @@ patch -p1 -d <pristine-2.14.1-dir> -i CONV2.patch
 | File | Status | Why the patch exists |
 | --- | --- | --- |
 | `src/install_safety.rs` | new | Shared install checks. macOS: bundle identity and completeness, Mach-O architecture validation (`macos_bundle_executable_supports_host_arch`, checking both native execution and Rosetta 2 translation), a sibling backup path, a process-wide install lock, and a privileged replacement script whose arguments are shell-quoted. Windows: `ShellExecuteW` result check (values `<= 32` are failures). Archives: confined tar member, parent-directory and symlink-target checks, so an update cannot write outside the extract root. Linux: helper binaries (`pkexec`, `sudo`, `zenity`, `kdialog`, `sh`) are resolved only from fixed root-owned system directories and never through `PATH`; the privileged environment is an allowlist (session display, D-Bus, locale vars) and sets `PATH` to fixed system directories. Also cross-device move and copy fallback. Its `#[cfg(test)]` module runs with `cargo test`. |
-| `src/appimage_install.rs` | new | Validates an AppImage before it replaces the live file: ELF class, machine and entrypoint checks, squashfs and ISO9660 structure for Type 2 images. Stages in a private `0o700` work directory, moves the old image aside, then renames the stage into place, restoring the old image if that fails. Used on Linux and BSD only. |
+| `src/appimage_install.rs` | new | Validates an AppImage before it replaces the live file: ELF class, machine and entrypoint checks, squashfs and ISO9660 structure for Type 2 images. Stages in a private `0o700` work directory, retains a backup of the live inode, renames the stage over the live path atomically, then retires the backup once validation and directory sync succeed. Used on Linux and BSD only. |
 | `src/appimage_archive.rs` | new | Bounded `.tar.gz` extraction for AppImage updates: entry-count limit, total decompressed-byte limit, exactly one regular `.AppImage` member, no links, truncation detection. Used on Linux and BSD. Its `BoundedArchiveReader` (decompressed-byte cap, tar end-block and trailing-data check) also bounds macOS app extraction. The module is compiled on macOS without the `zip` feature, because its `flate2` and `tar` dependencies are unconditional there. On Linux and BSD it still needs `zip`. |
 | `src/updater.rs` | modified | See details below. |
 | `src/lib.rs` | modified | Adds `mod install_safety;`. Plumbs the fallible `on_before_exit` hook and a new `on_windows_installer_launched` hook into the updater state. Windows cleanup now runs from the launched hook, not before launch. Calls `configure_ssl_env_once()` from the plugin setup hook (main thread) so the Linux trust-store fallback is applied before worker threads read the environment. |
@@ -74,16 +74,12 @@ patch -p1 -d <pristine-2.14.1-dir> -i CONV2.patch
   is extracted with the confined extractor (`extract_macos_app_archive`), verified to support
   the host CPU architecture (`macos_bundle_executable_supports_host_arch` for the main executable
   and bundled sidecars, including Rosetta 2 migration to native Apple Silicon). Then
-  `swap_macos_app_contents` moves the live `Contents` into the sibling backup directory and the
-  new `Contents` into the live `.app`, and removes the backup only after the identity check passes.
-  The staging directory (both the app-parent `tempdir_in` and the user-temp fallback) is created
-  owner-only (`0o700`), so another local user cannot rewrite the verified tree before the
-  privileged move. The outer `.app` directory never moves, so the Dock tile keeps pointing at it
-  (upstream renames the whole bundle, which leaves a second Dock icon after restart; failure modes:
-  `e2e/macos-update-dock.failure-modes.md`). `restore_macos_live_bundle` and
-  `recover_macos_live_bundle` roll back a partial swap by moving `Contents` back, including a
-  whole-bundle backup left by the 5.0.x updater. When the user-owned path is not
-  writable, the privileged AppleScript path runs with quoted arguments.
+  `swap_macos_app_contents` exchanges the live and staged Contents directories atomically
+  using Darwin `renamex_np(RENAME_SWAP)`. The outer bundle retains its Dock file ID.
+  Legacy backups remain recoverable. Protected installations receive the archive digest computed
+  from the signed update bytes held in memory. The administrator copies it into private staging
+  on the install volume, verifies that digest, extracts it, checks the bundle identity and code
+  signature, and exchanges the directories. Ordinary successful installs retire their backup.
 - macOS archives: `extract_macos_app_archive` picks gzip (Tauri `.app.tar.gz`) or zstd (CONV2
   per-arch `.app.tar.zst`, `scripts/pack-macos-updater-zst.js`) by magic bytes and rejects
   anything else. zstd frames may not ask for a window above 2^27
@@ -95,8 +91,7 @@ patch -p1 -d <pristine-2.14.1-dir> -i CONV2.patch
   (`wait_child_output_timeout`, 600 s for package installs). Helper paths come from
   `resolve_trusted_system_helper`. The `SSL_CERT_FILE` / `SSL_CERT_DIR` trust-store fallback
   (Fedora `ca-bundle.crt` path when the Debian path is absent) is applied by the public
-  `configure_ssl_env_once()` under a `Once`, called from the plugin setup hook on the main
-  thread; apps may also call it during setup. `Updater::check` no longer mutates the
+  `configure_ssl_env_once()` under a `Once`, called by CONV2 at program entry before it starts threads. `Updater::check` no longer mutates the
   environment from a worker thread. deb/rpm staging directories are created `0o700`.
   AppImage updates route through `appimage_archive` and `appimage_install`; its work
   directory is created `0o700` with `DirBuilder` (no create-then-chmod window).

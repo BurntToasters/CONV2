@@ -1,14 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
-  closeSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  readdirSync,
-  writeFileSync,
-} from "node:fs";
+  sha256File,
+  signBuiltWindowsRuntime,
+} from "./windows-runtime-signing.mjs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertStableReleaseOverridesAllowed } from "./release-policy.cjs";
@@ -52,7 +47,7 @@ const valueAfter = (flag) => {
   );
 };
 const target = valueAfter("--target");
-if (!target.includes("windows"))
+if (!["aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc"].includes(target))
   throw new Error("A Windows --target is required.");
 const root = fileURLToPath(new URL("..", import.meta.url));
 const targetReleaseDir = path.join(
@@ -88,22 +83,6 @@ function runPowershell(scriptPath, extraArgs = [], { capture = false } = {}) {
   return capture ? String(output) : "";
 }
 
-function sha256File(filePath) {
-  const hash = createHash("sha256");
-  const descriptor = openSync(filePath, "r");
-  const chunk = Buffer.allocUnsafe(1024 * 1024);
-  try {
-    let bytesRead;
-    do {
-      bytesRead = readSync(descriptor, chunk, 0, chunk.length, null);
-      if (bytesRead > 0) hash.update(chunk.subarray(0, bytesRead));
-    } while (bytesRead > 0);
-  } finally {
-    closeSync(descriptor);
-  }
-  return hash.digest("hex");
-}
-
 // gpg-sign.js normalizes these installer names before upload; match its output.
 function releaseAssetName(name) {
   if (/x64-setup\.exe$/i.test(name)) return "CONV2-Win-x64-Setup.exe";
@@ -133,33 +112,52 @@ if (msStore) {
 const tauriCli = fileURLToPath(
   new URL("../node_modules/@tauri-apps/cli/tauri.js", import.meta.url),
 );
-execFileSync(process.execPath, [tauriCli, "build", ...args, "--", "--locked"], {
-  stdio: "inherit",
-  env: buildEnv,
-});
+const buildsInstaller = !args.includes("--no-bundle");
+const runtime = path.join(targetReleaseDir, "conv2.exe");
+const version = JSON.parse(
+  readFileSync(path.join(root, "package.json"), "utf8"),
+).version;
+const arch = target.startsWith("aarch64") ? "arm64" : "x64";
+const installer = path.join(
+  targetReleaseDir,
+  "bundle",
+  "nsis",
+  `CONV2_${version}_${arch}-setup.exe`,
+);
 if (!skipWindowsCodeSigning) {
-  const runtimeExecutables = readdirSync(targetReleaseDir, {
-    withFileTypes: true,
-  })
-    .filter(
-      (entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".exe"),
-    )
-    .map((entry) => path.join(targetReleaseDir, entry.name));
-  if (!runtimeExecutables.length)
-    throw new Error(
-      `No final Windows runtime executables found under ${targetReleaseDir}`,
-    );
-  for (const executable of runtimeExecutables) {
-    console.log(
-      `[tauri-windows-build] Finalizing Authenticode signature: ${executable}`,
-    );
-    runPowershell(signScript, ["-FilePath", executable]);
-  }
+  rmSync(runtime, { force: true });
+  if (buildsInstaller) rmSync(installer, { force: true });
+}
+execFileSync(
+  process.execPath,
+  [
+    tauriCli,
+    "build",
+    "--config",
+    "src-tauri/tauri.notices.conf.json",
+    ...args,
+    "--",
+    "--locked",
+  ],
+  {
+    stdio: "inherit",
+    env: buildEnv,
+  },
+);
+if (!skipWindowsCodeSigning) {
+  const unsignedSha256 = sha256File(runtime);
+  signBuiltWindowsRuntime(targetReleaseDir, unsignedSha256, (file, expected) =>
+    runPowershell(signScript, ["-FilePath", file, "-ExpectedSha256", expected]),
+  );
   const verifyOutput = runPowershell(
     fileURLToPath(
       new URL("./verify-windows-authenticode.ps1", import.meta.url),
     ),
-    ["-TargetReleaseDir", targetReleaseDir],
+    [
+      "-TargetReleaseDir",
+      targetReleaseDir,
+      ...(buildsInstaller ? ["-Installer", installer] : []),
+    ],
     { capture: true },
   );
   const verifiedPaths = String(verifyOutput)
@@ -176,11 +174,8 @@ if (!skipWindowsCodeSigning) {
       filePath,
     ]),
   );
-  for (const executable of runtimeExecutables) {
-    if (!verifiedByResolvedPath.has(path.resolve(executable).toLowerCase()))
-      throw new Error(
-        `verify-windows-authenticode.ps1 did not report ${executable} as verified.`,
-      );
+  if (!verifiedByResolvedPath.has(path.resolve(runtime).toLowerCase())) {
+    throw new Error(`Authenticode verification omitted ${runtime}.`);
   }
   // The attestation lets the host-agnostic draft gate rebind these bytes to
   // the publisher identity that was verified here.
@@ -202,6 +197,10 @@ if (!skipWindowsCodeSigning) {
         name: path.basename(filePath),
         assetName: releaseAssetName(path.basename(filePath)),
         sha256: sha256File(filePath),
+        ...(path.resolve(filePath).toLowerCase() ===
+        path.resolve(runtime).toLowerCase()
+          ? { unsignedSha256 }
+          : {}),
         publisher,
         subject,
         verified: true,

@@ -51,7 +51,7 @@
     ],
     "publisher": "BurntToasters",
     "copyright": "Copyright (c) BurntToasters",
-    "category": "AudioVideo",
+    "category": "Video",
     "shortDescription": "Cross-platform FFmpeg GUI",
     "longDescription": "CONV2 is a fast, friendly graphical front end for FFmpeg with bundled binaries, presets, batch queues, and hardware acceleration.",
     "icon": [
@@ -92,13 +92,45 @@
           "x": 410,
           "y": 220
         }
-      }
+      },
+      "bundleVersion": "2.0.3001"
     },
     "linux": {
       "appimage": {
         "bundleMediaFramework": false
       }
-    }
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "mp4",
+          "mkv",
+          "avi",
+          "mov",
+          "wmv",
+          "flv",
+          "webm",
+          "m4v",
+          "mpeg",
+          "mpg",
+          "3gp",
+          "mp3",
+          "flac",
+          "wav",
+          "ogg",
+          "m4a",
+          "aac",
+          "opus"
+        ],
+        "name": "Media files",
+        "role": "Viewer",
+        "rank": "Alternate",
+        "contentTypes": [
+          "public.movie",
+          "public.audio"
+        ]
+      }
+    ]
   },
   "plugins": {
     "updater": {

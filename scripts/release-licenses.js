@@ -42,6 +42,10 @@ const isDirectExecution =
 if (isDirectExecution) {
   try {
     process.exitCode = runReleaseLicenses();
+    if (process.exitCode === 0)
+      require("./verify-renderer-notices.cjs").verifyRendererNotices(
+        path.join(root, "public"),
+      );
   } catch (error) {
     console.error(
       `release-licenses: ${error instanceof Error ? error.message : String(error)}`,

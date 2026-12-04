@@ -90,8 +90,12 @@ export const resetQueueRowCache = (): void => {
 };
 
 export const renderConversionQueue = (snapshot: QueueSnapshot | null): void => {
-  if (snapshot && snapshot.total > 1) {
-    lastQueueDisplaySnapshot = snapshot;
+  if (snapshot) {
+    lastQueueDisplaySnapshot =
+      snapshot.total > 1 ||
+      snapshot.items.some((item) => item.status === 'failed' || item.status === 'cancelled')
+        ? snapshot
+        : null;
   }
 
   const display =

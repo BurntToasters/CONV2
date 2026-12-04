@@ -138,7 +138,37 @@ export function gitWorktreeState(cwd = REPO_ROOT) {
   if (result.status !== 0 || typeof result.stdout !== "string") {
     return { worktreeDirty: true, worktreeStatusSha256: null };
   }
+  const content = crypto.createHash("sha256");
+  if (result.stdout.length) {
+    const options = { cwd, maxBuffer: 128 * 1024 * 1024 };
+    const diff = spawnSync(
+      "git",
+      ["diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", "--"],
+      options,
+    );
+    const untracked = spawnSync(
+      "git",
+      ["ls-files", "--others", "--exclude-standard", "-z"],
+      options,
+    );
+    if (diff.status !== 0 || untracked.status !== 0)
+      throw new Error("Could not fingerprint E2E source");
+    content.update(diff.stdout);
+    for (const entry of untracked.stdout
+      .toString("utf8")
+      .split("\0")
+      .filter(Boolean)) {
+      const file = path.join(cwd, entry);
+      const stat = fs.lstatSync(file);
+      const bytes = stat.isSymbolicLink()
+        ? Buffer.from(fs.readlinkSync(file))
+        : fs.readFileSync(file);
+      content.update(JSON.stringify([entry, stat.mode, bytes.length]));
+      content.update(bytes);
+    }
+  }
   return {
+    worktreeContentsSha256: content.digest("hex"),
     worktreeDirty: result.stdout.length > 0,
     worktreeStatusSha256: crypto
       .createHash("sha256")

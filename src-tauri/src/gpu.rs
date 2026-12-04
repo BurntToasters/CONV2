@@ -18,7 +18,7 @@ use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 const HW_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -35,8 +35,7 @@ const AMD_VENDOR_ID: &str = "0x1002";
 // Failure modes:
 // - an encoder listed but broken (missing driver, no GPU): the lavfi probe
 //   fails and the matrix reports it unavailable.
-// - a probe that hangs: the 8s timeout tree-kills it; timeouts stay
-//   session-only so a transient hang is retried next launch.
+// - a probe that hangs: kill the tree after 8s and retry on the next request.
 // - a stale cache answering for a new binary: the fingerprint covers
 //   platform, arch, app version, the binary's size and mtime, and the
 //   ffmpeg status plan key.
@@ -171,6 +170,22 @@ fn qualcomm_probe_options(encoder: &str) -> HwProbeOptions {
     }
 }
 
+fn default_probe_options(codec: GpuCodec, vendor: GpuVendor, platform: &str) -> HwProbeOptions {
+    let encoder = resolve_encoder(codec, vendor, platform);
+    let args = crate::command_builders::quality_args(
+        vendor,
+        24,
+        codec,
+        crate::command_builders::EncodeEffort::Balanced,
+        platform,
+    );
+    HwProbeOptions {
+        input_args: Vec::new(),
+        output_args: args,
+        cache_key: Some(format!("{encoder}@quality-v2")),
+    }
+}
+
 /// v1's buildHwProbeArgs (ffmpeg.ts): a one-frame black lavfi encode.
 fn build_hw_probe_args(encoder: &str, options: &HwProbeOptions, platform: &str) -> Vec<String> {
     let sink = if platform == "win32" {
@@ -229,6 +244,8 @@ fn find_vaapi_render_node_in(dir: &Path, gpu: GpuVendor) -> Option<String> {
 // Caches: session memory plus the fingerprinted disk store (v1 hwProbeStore).
 // ---------------------------------------------------------------------------
 
+// A completed refresh must not be repopulated by an older probe.
+static DISCOVERY: RwLock<()> = RwLock::new(());
 static HW_MEMORY_CACHE: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
 static HW_DISK_CACHE: Mutex<Option<HwDiskCache>> = Mutex::new(None);
 static ENCODER_CACHE: Mutex<Option<(String, Arc<BTreeSet<String>>)>> = Mutex::new(None);
@@ -513,7 +530,9 @@ fn list_encoders(ffmpeg: &Path, identity: &str, batch: bool) -> Option<Arc<BTree
     let args = ["-encoders".to_string(), "-hide_banner".to_string()];
     let command = process_util::command(ffmpeg, &args, &[], true);
     match run_probe(command, batch, ENCODER_LIST_TIMEOUT, 512 * 1024, 4096) {
-        ProbeRun::Done(output) if !output.timed_out => {
+        ProbeRun::Done(output)
+            if output.code == Some(0) && !output.timed_out && !output.stdout_truncated =>
+        {
             let encoders: BTreeSet<String> = output
                 .stdout
                 .lines()
@@ -540,7 +559,7 @@ struct ProbeContext {
 
 /// v1's probeHwEncoderAvailable: memory cache, disk store, listing check,
 /// then a one-frame synthetic encode with an 8s timeout. Exit codes persist
-/// (true and false); timeouts and spawn errors stay session-only.
+/// (true and false); timeouts and spawn errors remain retryable.
 fn probe_hw_encoder_available(ctx: &ProbeContext, encoder: &str, options: &HwProbeOptions) -> bool {
     // Failure mode: a probe that fails because the binary is not ok must not
     // be cached as "absent".
@@ -582,7 +601,7 @@ fn probe_hw_encoder_available(ctx: &ProbeContext, encoder: &str, options: &HwPro
     let args = build_hw_probe_args(encoder, options, node_platform());
     let command = process_util::command(&tools.ffmpeg, &args, &[], true);
     match run_probe(command, ctx.batch, HW_PROBE_TIMEOUT, 4096, 4096) {
-        ProbeRun::Done(output) if !output.timed_out => {
+        ProbeRun::Done(output) if !output.timed_out && output.code.is_some() => {
             let available = output.code == Some(0);
             // Only a real exit code is worth keeping across launches;
             // timeouts may be transient.
@@ -597,13 +616,7 @@ fn probe_hw_encoder_available(ctx: &ProbeContext, encoder: &str, options: &HwPro
         }
         // A cancelled probe says nothing about the encoder: cache nothing.
         ProbeRun::Cancelled => false,
-        ProbeRun::Done(_) => {
-            HW_MEMORY_CACHE
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(memory_key, false);
-            false
-        }
+        ProbeRun::Done(_) => false,
         // A spawn failure is no verdict on the encoder: cache nothing.
         ProbeRun::Failed(error) => {
             crate::logging::warn(&format!("Failed to spawn GPU probe ({encoder}): {error}"));
@@ -614,6 +627,15 @@ fn probe_hw_encoder_available(ctx: &ProbeContext, encoder: &str, options: &HwPro
 
 /// v1's clearHwProbeResults: forget probe results in memory and on disk.
 fn clear_hw_probe_results() {
+    let _discovery = DISCOVERY.write().unwrap_or_else(|p| p.into_inner());
+    for cache in [
+        &ENCODER_CACHE,
+        &DECODER_CACHE,
+        &DECODER_DEVICES_CACHE,
+        &FILTER_CACHE,
+    ] {
+        *cache.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
     HW_MEMORY_CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -672,7 +694,7 @@ fn probe_vendor_status(
     render_node: &RenderNodeFn,
 ) -> GPUCapabilityStatus {
     let encoder = resolve_encoder(codec, vendor, platform);
-    let mut options = HwProbeOptions::default();
+    let mut options = default_probe_options(codec, vendor, platform);
     if uses_vaapi(vendor, platform) {
         // Without a render node the conversion falls back to CPU, the same
         // as an unsupported GPU.
@@ -841,18 +863,44 @@ fn build_payload_with(
 /// The real payload: status-gated, listing-aware probes over the accepted
 /// ffmpeg, with both caches.
 fn build_gpu_capabilities_payload(requested_codec: Option<GpuCodec>) -> GPUCapabilitiesPayload {
+    let _discovery = DISCOVERY.read().unwrap_or_else(|p| p.into_inner());
     let ctx = Arc::new(probe_context(false));
+    let encoders = ctx.encoders.clone();
     let probe: ProbeFn = Arc::new(move |_codec, _vendor, encoder, options| {
         probe_hw_encoder_available(&ctx, encoder, options)
     });
     let render_node: RenderNodeFn = Arc::new(find_vaapi_render_node);
-    build_payload_with(
+    let mut payload = build_payload_with(
         requested_codec,
         node_platform(),
         node_arch(),
         &probe,
         &render_node,
-    )
+    );
+    for row in payload.matrix.values_mut() {
+        if let Some(cpu) = row.get_mut("cpu") {
+            if !encoders
+                .as_ref()
+                .is_some_and(|list| list.contains(&cpu.encoder))
+            {
+                cpu.available = false;
+                cpu.reason = format!(
+                    "Software encoder {} unavailable in the selected FFmpeg.",
+                    cpu.encoder
+                );
+            }
+        }
+    }
+    (payload.recommended_vendor, payload.recommendation_reason) =
+        get_recommended_vendor(node_platform(), requested_codec, &payload.matrix);
+    if requested_codec
+        .and_then(|c| payload.matrix.get(c.as_str()))
+        .is_some_and(|row| row.values().all(|cell| !cell.available))
+    {
+        payload.recommendation_reason =
+            "No compatible encoder found in the selected FFmpeg.".into();
+    }
+    payload
 }
 
 /// v1's get-gpu-capabilities: `requestedCodec` is `h264` | `h265` | `av1`,
@@ -876,10 +924,12 @@ pub async fn get_gpu_capabilities(
 }
 
 /// v1's refresh-gpu-capabilities: clears the cached probe results only.
-#[tauri::command(async)]
-pub fn refresh_gpu_capabilities() -> IpcResult<()> {
-    clear_hw_probe_results();
-    ipc::ok(())
+#[tauri::command]
+pub async fn refresh_gpu_capabilities() -> IpcResult<()> {
+    match tauri::async_runtime::spawn_blocking(clear_hw_probe_results).await {
+        Ok(()) => ipc::ok(()),
+        Err(error) => ipc::err(INTERNAL_ERROR, error.to_string()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -938,13 +988,19 @@ fn probe_context(batch: bool) -> ProbeContext {
 pub(crate) fn check_encoder_support(
     gpu: GpuVendor,
     codec: GpuCodec,
+    quality_args: Vec<String>,
     cancelled: &AtomicBool,
 ) -> EncoderSupport {
+    let _discovery = DISCOVERY.read().unwrap_or_else(|p| p.into_inner());
     let platform = node_platform();
     if gpu == GpuVendor::Cpu {
+        let encoder = resolve_encoder(codec, gpu, platform);
+        let available = probe_context(true)
+            .encoders
+            .is_none_or(|list| list.contains(&encoder));
         return EncoderSupport {
-            available: true,
-            encoder: resolve_encoder(codec, gpu, platform),
+            available,
+            encoder,
             error: None,
         };
     }
@@ -961,7 +1017,7 @@ pub(crate) fn check_encoder_support(
             gpu,
         );
     }
-    let mut options = HwProbeOptions::default();
+    let mut options = default_probe_options(codec, gpu, platform);
     if uses_vaapi(gpu, platform) {
         let Some(node) = find_vaapi_render_node(gpu) else {
             return encoder_unavailable(
@@ -980,6 +1036,21 @@ pub(crate) fn check_encoder_support(
         options = qualcomm_probe_options(&resolve_encoder(codec, gpu, platform));
     }
     let encoder = resolve_encoder(codec, gpu, platform);
+    // Match the chosen tier, including user overrides, in the probe and cache key.
+    let mut output_args = if uses_vaapi(gpu, platform) {
+        vec!["-vf".into(), "format=nv12,hwupload".into()]
+    } else if gpu == GpuVendor::Qualcomm {
+        vec!["-pix_fmt".into(), "nv12".into()]
+    } else {
+        Vec::new()
+    };
+    output_args.extend(quality_args);
+    options.cache_key = Some(format!(
+        "{}|{}",
+        options.cache_key.as_deref().unwrap_or(&encoder),
+        output_args.join(" ")
+    ));
+    options.output_args = output_args;
     if encoder.is_empty() {
         return encoder_unavailable(
             format!("No {} encoder for {}", codec_name(codec), gpu_name(gpu)),
@@ -1028,6 +1099,7 @@ pub(crate) fn check_encoder_support(
 // Hardware decoders (v1 getHardwareDecodeArgs).
 // ---------------------------------------------------------------------------
 
+static DECODER_DEVICES_CACHE: Mutex<Option<(String, Arc<BTreeSet<String>>)>> = Mutex::new(None);
 static DECODER_CACHE: Mutex<Option<(String, Arc<BTreeSet<String>>)>> = Mutex::new(None);
 
 /// Cached `ffmpeg -decoders` names, bound to one binary identity.
@@ -1038,7 +1110,9 @@ fn list_decoders(ffmpeg: &Path, identity: &str) -> Option<Arc<BTreeSet<String>>>
     let args = ["-decoders".to_string(), "-hide_banner".to_string()];
     let command = process_util::command(ffmpeg, &args, &[], true);
     match run_probe(command, true, ENCODER_LIST_TIMEOUT, 512 * 1024, 4096) {
-        ProbeRun::Done(output) if !output.timed_out => {
+        ProbeRun::Done(output)
+            if output.code == Some(0) && !output.timed_out && !output.stdout_truncated =>
+        {
             let decoders: BTreeSet<String> = output
                 .stdout
                 .lines()
@@ -1071,17 +1145,12 @@ fn decoder_for(gpu: GpuVendor, codec: &str) -> Option<&'static str> {
             ("vp9", "vp9_qsv"),
         ],
         GpuVendor::Amd => &[
-            ("h264", "h264_d3d11va"),
-            ("hevc", "hevc_d3d11va"),
-            ("h265", "hevc_d3d11va"),
-            ("av1", "av1_d3d11va"),
-            ("vp9", "vp9_d3d11va"),
+            ("h264", "h264"),
+            ("hevc", "hevc"),
+            ("av1", "av1"),
+            ("vp9", "vp9"),
         ],
-        GpuVendor::Apple => &[
-            ("h264", "h264_videotoolbox"),
-            ("hevc", "hevc_videotoolbox"),
-            ("h265", "hevc_videotoolbox"),
-        ],
+        GpuVendor::Apple => &[("h264", "h264"), ("hevc", "hevc")],
         _ => &[],
     };
     table
@@ -1090,12 +1159,49 @@ fn decoder_for(gpu: GpuVendor, codec: &str) -> Option<&'static str> {
         .map(|(_, decoder)| *decoder)
 }
 
-fn decoder_listed(decoder: &str) -> bool {
+fn decoder_listed(decoder: &str, device: &str) -> bool {
+    let _discovery = DISCOVERY.read().unwrap_or_else(|p| p.into_inner());
     let Some(tools) = crate::ffmpeg_status::effective_tools() else {
         return false;
     };
     let identity = ffmpeg_identity(Some(&tools));
-    list_decoders(&tools.ffmpeg, &identity).is_some_and(|decoders| decoders.contains(decoder))
+    if !list_decoders(&tools.ffmpeg, &identity).is_some_and(|decoders| decoders.contains(decoder)) {
+        return false;
+    }
+    // Wrapper decoders already name their hardware backend.
+    if !matches!(device, "d3d11va" | "videotoolbox") {
+        return true;
+    }
+    let key = format!("{identity}|{decoder}");
+    if let Some(devices) = cached_listing(&DECODER_DEVICES_CACHE, &key) {
+        return devices.contains(device);
+    }
+    let args = [
+        "-hide_banner".to_string(),
+        "-h".to_string(),
+        format!("decoder={decoder}"),
+    ];
+    let command = process_util::command(&tools.ffmpeg, &args, &[], true);
+    let ProbeRun::Done(output) = run_probe(command, true, ENCODER_LIST_TIMEOUT, 512 * 1024, 4096)
+    else {
+        return false;
+    };
+    if output.code != Some(0) || output.timed_out || output.stdout_truncated {
+        return false;
+    }
+    let Some(line) = output.stdout.lines().find_map(|line| {
+        line.trim_start()
+            .strip_prefix("Supported hardware devices:")
+    }) else {
+        return false;
+    };
+    let devices = Arc::new(
+        line.split_ascii_whitespace()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>(),
+    );
+    store_listing(&DECODER_DEVICES_CACHE, &key, &devices);
+    devices.contains(device)
 }
 
 /// v1 getHardwareDecodeArgs: the decode prefix for a conversion, or empty.
@@ -1160,7 +1266,7 @@ pub(crate) fn hardware_decode_args(gpu: GpuVendor, codec: Option<&str>) -> Vec<S
     } else {
         return Vec::new();
     };
-    if !decoder_listed(decoder) {
+    if !decoder_listed(decoder, args[1]) {
         return Vec::new();
     }
     args.iter().map(|arg| arg.to_string()).collect()
@@ -1179,7 +1285,9 @@ fn list_filters(ffmpeg: &Path, identity: &str) -> Arc<BTreeSet<String>> {
     let args = ["-hide_banner".to_string(), "-filters".to_string()];
     let command = process_util::command(ffmpeg, &args, &[], true);
     let filters = match run_probe(command, true, ENCODER_LIST_TIMEOUT, 1024 * 1024, 4096) {
-        ProbeRun::Done(output) if !output.timed_out => {
+        ProbeRun::Done(output)
+            if output.code == Some(0) && !output.timed_out && !output.stdout_truncated =>
+        {
             let regex = Regex::new(r"^\s*[TSC.|]{2,3}\s+(\S+)\s+\S+->\S+").expect("valid regex");
             let names: BTreeSet<String> = output
                 .stdout
@@ -1199,6 +1307,7 @@ fn list_filters(ffmpeg: &Path, identity: &str) -> Arc<BTreeSet<String>> {
 }
 
 pub(crate) fn can_tonemap_hdr() -> bool {
+    let _discovery = DISCOVERY.read().unwrap_or_else(|p| p.into_inner());
     let Some(tools) = crate::ffmpeg_status::effective_tools() else {
         return false;
     };
@@ -1441,12 +1550,6 @@ mod tests {
     // - a recommendation of a rejected vendor: only available rows, CPU last.
     use super::*;
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join("conv2-gpu-test").join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     #[test]
     fn encoder_table_matches_v1() {
         for platform in ["win32", "darwin", "linux"] {
@@ -1600,42 +1703,46 @@ mod tests {
 
     #[test]
     fn vaapi_render_node_discovery_from_fixture() {
-        let dir = temp_dir("drm");
+        let dir = tempfile::tempdir().unwrap();
         // renderD128 has no readable vendor file; D129 is Intel; D130 is AMD.
-        std::fs::create_dir_all(dir.join("renderD128").join("device")).unwrap();
-        std::fs::create_dir_all(dir.join("renderD129").join("device")).unwrap();
+        std::fs::create_dir_all(dir.path().join("renderD128").join("device")).unwrap();
+        std::fs::create_dir_all(dir.path().join("renderD129").join("device")).unwrap();
         std::fs::write(
-            dir.join("renderD129").join("device").join("vendor"),
+            dir.path().join("renderD129").join("device").join("vendor"),
             "0X8086\n",
         )
         .unwrap();
-        std::fs::create_dir_all(dir.join("card0")).unwrap();
-        std::fs::create_dir_all(dir.join("renderD130").join("device")).unwrap();
+        std::fs::create_dir_all(dir.path().join("card0")).unwrap();
+        std::fs::create_dir_all(dir.path().join("renderD130").join("device")).unwrap();
         std::fs::write(
-            dir.join("renderD130").join("device").join("vendor"),
+            dir.path().join("renderD130").join("device").join("vendor"),
             "0x1002\n",
         )
         .unwrap();
 
         assert_eq!(
-            find_vaapi_render_node_in(&dir, GpuVendor::Intel).as_deref(),
+            find_vaapi_render_node_in(dir.path(), GpuVendor::Intel).as_deref(),
             Some("/dev/dri/renderD129")
         );
         assert_eq!(
-            find_vaapi_render_node_in(&dir, GpuVendor::Amd).as_deref(),
+            find_vaapi_render_node_in(dir.path(), GpuVendor::Amd).as_deref(),
             Some("/dev/dri/renderD130")
         );
-        assert_eq!(find_vaapi_render_node_in(&dir, GpuVendor::Nvidia), None);
         assert_eq!(
-            find_vaapi_render_node_in(&temp_dir("drm-empty"), GpuVendor::Intel),
+            find_vaapi_render_node_in(dir.path(), GpuVendor::Nvidia),
+            None
+        );
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            find_vaapi_render_node_in(empty.path(), GpuVendor::Intel),
             None
         );
     }
 
     #[test]
     fn disk_cache_round_trips_and_expires() {
-        let dir = temp_dir("store");
-        let path = dir.join("gpu-probe-cache.json");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gpu-probe-cache.json");
         let now = 1_000_000u64;
         let mut cache = HwDiskCache::load(path.clone(), "fp".to_string(), now);
         assert_eq!(cache.get("h264_nvenc"), None);
@@ -1668,8 +1775,8 @@ mod tests {
 
     #[test]
     fn fingerprint_covers_identity() {
-        let dir = temp_dir("fingerprint");
-        let binary = dir.join("ffmpeg");
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("ffmpeg");
         std::fs::write(&binary, b"12345678").unwrap();
         let fingerprint = binary_fingerprint(&binary, "9.9.9");
         assert!(fingerprint.starts_with(&format!(
@@ -1680,14 +1787,14 @@ mod tests {
         )));
         std::fs::write(&binary, b"1234567890").unwrap();
         assert_ne!(fingerprint, binary_fingerprint(&binary, "9.9.9"));
-        let missing = binary_fingerprint(&dir.join("absent"), "9.9.9");
+        let missing = binary_fingerprint(&dir.path().join("absent"), "9.9.9");
         assert_eq!(
             missing,
             format!(
                 "{}-{}|9.9.9|{}",
                 node_platform(),
                 node_arch(),
-                dir.join("absent").display()
+                dir.path().join("absent").display()
             )
         );
     }

@@ -7,6 +7,7 @@
  */
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
+import notices from "./verify-renderer-notices.cjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -410,12 +411,21 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   if (process.platform !== "win32") throw new Error(nonWindowsMessage());
   const { arch, allowPrerelease } = parseArgs(argv);
   const tauriConf = readJson(TAURI_CONF);
+  Object.assign(
+    tauriConf.bundle.resources,
+    readJson(path.join(srcTauriDir, "tauri.notices.conf.json")).bundle
+      .resources,
+  );
   const version = toStoreVersion(tauriConf.version, { allowPrerelease });
   const identity = readStoreEnv(env);
   const makeappx = locateMakeappx();
+  notices.verifyRendererNotices(path.join(root, "dist"));
   const exeName = `${cargoPackageName(fs.readFileSync(CARGO_TOML, "utf8"))}.exe`;
   const template = fs.readFileSync(MANIFEST_TEMPLATE, "utf8");
   const sidecarManifest = readSidecarManifest();
+  const approved = readJson(
+    path.join(root, "resources", "ffmpeg", "checksums.json"),
+  );
   if (allowPrerelease) {
     console.warn(
       `[msstore-pack] LOCAL TEST PACKAGE: ${tauriConf.version} is packed as ${version}. Do not submit it to Partner Center.`,
@@ -472,7 +482,22 @@ export function main(argv = process.argv.slice(2), env = process.env) {
     try {
       fs.copyFileSync(job.exe, path.join(job.packDir, exeName));
       for (const sidecar of job.sidecars) {
-        fs.copyFileSync(sidecar.from, path.join(job.packDir, sidecar.to));
+        const destination = path.join(job.packDir, sidecar.to);
+        fs.copyFileSync(sidecar.from, destination);
+        const expected =
+          approved["win:" + job.name]?.binaries?.[
+            sidecar.name.replace("conv2-", "")
+          ]?.sha256;
+        if (
+          crypto
+            .createHash("sha256")
+            .update(fs.readFileSync(destination))
+            .digest("hex") !== expected
+        ) {
+          throw new Error(
+            `Packaged ${sidecar.name} differs from the approved ${job.name} bytes`,
+          );
+        }
       }
       for (const resource of job.resources) {
         fs.mkdirSync(path.dirname(resource.to), { recursive: true });
@@ -493,7 +518,37 @@ export function main(argv = process.argv.slice(2), env = process.env) {
       run(makeappx, ["pack", "/d", job.packDir, "/p", job.msix, "/nv"]);
       if (!fs.existsSync(job.msix))
         throw new Error(`makeappx did not create ${job.msix}`);
+      const extracted = fs.mkdtempSync(path.join(MSSTORE_DIR, ".verify-"));
+      try {
+        run(makeappx, ["unpack", "/p", job.msix, "/d", extracted, "/o"]);
+        notices.verifyRendererNotices(path.join(extracted, "notices"));
+        for (const entry of fs.readdirSync(job.packDir, { recursive: true })) {
+          const staged = path.join(job.packDir, entry);
+          if (!fs.statSync(staged).isFile()) continue;
+          const emitted = path.join(extracted, entry);
+          if (!fs.readFileSync(staged).equals(fs.readFileSync(emitted))) {
+            throw new Error(
+              "MSIX payload differs from the staged file: " + entry,
+            );
+          }
+        }
+        if (!allowPrerelease || env.SKIP_WIN_CODESIGN !== "1") {
+          run("powershell.exe", [
+            "-NoProfile",
+            "-NonInteractive",
+            "-File",
+            path.join(root, "scripts", "verify-windows-authenticode.ps1"),
+            "-TargetReleaseDir",
+            extracted,
+          ]);
+        }
+      } finally {
+        removeIfExists(extracted);
+      }
       console.log(`Created: ${path.basename(job.msix)}`);
+    } catch (error) {
+      removeIfExists(job.msix);
+      throw error;
     } finally {
       removeIfExists(job.packDir);
     }

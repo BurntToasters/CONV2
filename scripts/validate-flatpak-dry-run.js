@@ -71,7 +71,11 @@ if (fs.existsSync(manifest)) {
       "node24 SDK npm must be upgraded to the exact pinned npm and verified before npm ci",
     );
   }
-  if (!yaml.includes("tauri build --no-bundle -- --locked")) {
+  if (
+    !yaml.includes(
+      "tauri build --config src-tauri/tauri.notices.conf.json --no-bundle -- --locked",
+    )
+  ) {
     fail("Cargo build must enforce Cargo.lock");
   }
   const cargoBin = "/run/build/conv2/cargo/bin";

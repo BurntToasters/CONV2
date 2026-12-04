@@ -209,10 +209,29 @@ function readLicenseTextsFromDirectory(packageDir, licenseFile = null) {
 }
 
 function readLicenseTexts(pkg) {
-  return readLicenseTextsFromDirectory(
-    dirname(pkg.manifest_path),
-    pkg.license_file,
+  const directory = dirname(pkg.manifest_path);
+  const text = readLicenseTextsFromDirectory(directory, pkg.license_file);
+  if (text || pkg.name !== "selectors" || pkg.license !== "MPL-2.0")
+    return text;
+  const file = join(directory, "lib.rs");
+  if (
+    !existsSync(file) ||
+    !isRealPathWithin(directory, file) ||
+    !lstatSync(file).isFile()
+  )
+    return null;
+  const header = readFileSync(file, "utf8").match(/^\/\*[^]*?\*\//)?.[0];
+  if (
+    !header ||
+    !/Mozilla Public\s+\*?\s*License, v\. 2\.0/.test(header) ||
+    !header.includes("https://mozilla.org/MPL/2.0/")
+  )
+    return null;
+  const license = readFileSync(
+    join(repoRoot, "resources", "licenses", "MPL-2.0.txt"),
+    "utf8",
   );
+  return header + "\n\n" + license;
 }
 
 function normalizedRepositoryUrl(repository) {

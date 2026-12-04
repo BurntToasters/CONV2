@@ -282,7 +282,7 @@
               <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
               <path d="M10 11v6M14 11v6" />
             </svg>
-            Originals will be moved to the trash after each successful conversion.
+            Originals move to the trash after CONV2 verifies each output.
           </p>
         </div>
 
@@ -676,7 +676,7 @@
               </label>
             </div>
             <p class="settings-hint">
-              Moves the source file to the system trash after a successful conversion.
+              Checks the completed output before moving the original to the system trash.
             </p>
 
             <h3 class="settings-section-title">Notifications &amp; power</h3>
@@ -1295,6 +1295,9 @@
                 </button>
               </div>
 
+              <p class="settings-hint">
+                Mono Opus audio is capped at 256 kbps. Multichannel tracks use the selected bitrate.
+              </p>
               <div class="advanced-tier-grid">
                 <div class="advanced-tier-card">
                   <h4>Best Quality</h4>
@@ -1841,14 +1844,8 @@
                       </select>
                     </label>
                     <label>
-                      Audio kbps
-                      <input
-                        type="number"
-                        id="aviBestQualityAudioBitrateKbps"
-                        min="32"
-                        max="512"
-                        class="advanced-control"
-                      />
+                      MP3 audio (kbps)
+                      <select id="aviBestQualityAudioBitrateKbps" class="advanced-control"></select>
                     </label>
                     <label class="advanced-tier-check">
                       <input
@@ -1897,14 +1894,11 @@
                       </select>
                     </label>
                     <label>
-                      Audio kbps
-                      <input
-                        type="number"
+                      MP3 audio (kbps)
+                      <select
                         id="aviBestCompressionAudioBitrateKbps"
-                        min="32"
-                        max="512"
                         class="advanced-control"
-                      />
+                      ></select>
                     </label>
                     <label class="advanced-tier-check">
                       <input
@@ -1953,14 +1947,8 @@
                       </select>
                     </label>
                     <label>
-                      Audio kbps
-                      <input
-                        type="number"
-                        id="aviBalancedAudioBitrateKbps"
-                        min="32"
-                        max="512"
-                        class="advanced-control"
-                      />
+                      MP3 audio (kbps)
+                      <select id="aviBalancedAudioBitrateKbps" class="advanced-control"></select>
                     </label>
                     <label class="advanced-tier-check">
                       <input

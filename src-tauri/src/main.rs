@@ -27,7 +27,7 @@ mod video_pipeline;
 mod window;
 mod window_state;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 use tauri::Manager;
 
 fn production_integrations_enabled() -> bool {
@@ -64,6 +64,25 @@ where
         }
     }
     paths
+}
+
+#[cfg(windows)]
+mod windows_jump_list;
+
+#[cfg(windows)]
+fn jump_action<I, S>(args: I) -> Option<&'static str>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    args.into_iter()
+        .skip(1)
+        .find_map(|arg| match arg.as_ref().to_str()? {
+            "--conv2-jump=open-files" => Some("pick-files"),
+            "--conv2-jump=open-settings" => Some("open-settings"),
+            "--conv2-jump=check-updates" if !updater::updates_disabled() => Some("check-updates"),
+            _ => None,
+        })
 }
 
 /// Focus the window and hand the files to the renderer (queued until ready).
@@ -172,6 +191,11 @@ macro_rules! generate_app_handler {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: the process has not started any application or Tauri threads.
+    unsafe {
+        tauri_plugin_updater::configure_ssl_env_once()
+    };
     logging::install_panic_hook();
 
     let mut builder = tauri::Builder::default()
@@ -193,6 +217,8 @@ fn main() {
             builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
                 // Window work from the single-instance callback can deadlock
                 // WebView2 on Windows; dispatch after the callback returns.
+                #[cfg(windows)]
+                let jump = jump_action(&argv);
                 let paths = open_with_paths(
                     argv.into_iter().map(std::ffi::OsString::from),
                     Some(std::path::Path::new(&cwd)),
@@ -201,6 +227,10 @@ fn main() {
                 std::thread::spawn(move || {
                     let main_thread = handle.clone();
                     let _ = handle.run_on_main_thread(move || {
+                        #[cfg(windows)]
+                        if let Some(action) = jump {
+                            app_menu::deliver(&main_thread, action, None);
+                        }
                         if paths.is_empty() {
                             if let Err(error) = window::show_main_window(&main_thread) {
                                 logging::warn(&format!("Failed to focus main window: {error}"));
@@ -266,6 +296,27 @@ fn main() {
             }
             window::show_main_window(app.handle())
                 .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+            #[cfg(windows)]
+            {
+                if production_integrations_enabled() {
+                    let identifier = app.config().identifier.clone();
+                    let show_updates = !updater::updates_disabled();
+                    if let Ok(exe) = std::env::current_exe() {
+                        std::thread::spawn(move || {
+                            if let Err(error) =
+                                windows_jump_list::install(identifier, &exe, show_updates)
+                            {
+                                logging::warn(&format!(
+                                    "Could not update Windows taskbar tasks: {error}"
+                                ));
+                            }
+                        });
+                    }
+                }
+                if let Some(action) = jump_action(std::env::args_os()) {
+                    app_menu::deliver(app.handle(), action, None);
+                }
+            }
             // Files passed on the command line ("Open with"); queued until ready.
             deliver_open_with(
                 app.handle(),
@@ -312,6 +363,16 @@ fn main() {
                     "Could not confirm durable state during final shutdown: {error}"
                 ));
             }
+        }
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Opened { urls } => {
+            let paths = urls
+                .into_iter()
+                .filter_map(|url| url.to_file_path().ok())
+                .filter(|path| path.is_file())
+                .filter_map(|path| path.into_os_string().into_string().ok())
+                .collect();
+            deliver_open_with(app_handle, paths);
         }
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen {

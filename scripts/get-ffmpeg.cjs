@@ -461,74 +461,63 @@ function verifyStagedBinaries(stagingDir, platform, arch, options = {}) {
   return staged;
 }
 
-/** Replace the destination contents with the verified payload, preserving tracked files.
- *
- * The whole payload directory is installed, not just ffmpeg/ffprobe, so a future
- * archive that ships sidecar files (shared libraries, presets) is not silently
- * truncated. Only the two binaries are checksum-verified, which is what the
- * manifest records.
- *
- * @param {Record<string, string>} stagedBinaries
- * @param {string} destDir
- * @param {string} platform
- */
+/** @param {Record<string,string>} stagedBinaries @param {string} destDir @param {string} platform */
 function installVerifiedBinaries(stagedBinaries, destDir, platform) {
-  const binaryPaths = Object.values(stagedBinaries);
-  if (binaryPaths.length === 0) {
-    throw new Error("No verified binaries to install");
-  }
-
-  fs.mkdirSync(destDir, { recursive: true });
-  for (const entry of fs.readdirSync(destDir)) {
-    if (PRESERVED_DEST_FILES.has(entry)) continue;
-    fs.rmSync(path.join(destDir, entry), { recursive: true, force: true });
-  }
-
-  const payloadRoots = new Set(
-    binaryPaths.map((binaryPath) => path.dirname(binaryPath)),
-  );
-  if (payloadRoots.size === 1) {
-    const [payloadRoot] = [...payloadRoots];
-    fs.cpSync(payloadRoot, destDir, { recursive: true, force: true });
-  } else {
-    // Binaries came from different subdirectories; install them individually.
-    for (const binaryPath of binaryPaths) {
-      fs.copyFileSync(
-        binaryPath,
-        path.join(destDir, path.basename(binaryPath)),
+  const parent = path.dirname(destDir);
+  fs.mkdirSync(parent, { recursive: true });
+  const previous = destDir + ".previous";
+  if (fs.existsSync(previous)) {
+    if (!fs.existsSync(destDir)) fs.renameSync(previous, destDir);
+    else
+      throw new Error(
+        `Inspect retained FFmpeg backup before retry: ${previous}`,
       );
-    }
   }
-
-  if (platform !== "win") {
-    for (const binaryPath of binaryPaths) {
-      const target = path.join(destDir, path.basename(binaryPath));
-      if (fs.existsSync(target)) {
-        fs.chmodSync(target, 0o755);
-      }
+  const stage = fs.mkdtempSync(path.join(parent, ".pair-"));
+  try {
+    for (const file of PRESERVED_DEST_FILES) {
+      const existing = path.join(destDir, file);
+      if (fs.existsSync(existing))
+        fs.copyFileSync(existing, path.join(stage, file));
     }
+    for (const name of ["ffmpeg", "ffprobe"]) {
+      const target = path.join(
+        stage,
+        name + (platform === "win" ? ".exe" : ""),
+      );
+      fs.copyFileSync(stagedBinaries[name], target);
+      if (platform !== "win") fs.chmodSync(target, 0o755);
+    }
+    const hadPrevious = fs.existsSync(destDir);
+    if (hadPrevious) fs.renameSync(destDir, previous);
+    try {
+      fs.renameSync(stage, destDir);
+    } catch (error) {
+      if (hadPrevious && !fs.existsSync(destDir))
+        fs.renameSync(previous, destDir);
+      throw error;
+    }
+    if (hadPrevious) fs.rmSync(previous, { recursive: true });
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
   }
 }
 
-// ─── Target presence (for --missing-only) ───────────────────────────────────
-
-/**
- * @param {{ platform: string, arch: string }} target
- */
+/** @param {{ platform: string, arch: string }} target */
 function targetIsPresent({ platform, arch }) {
-  const ext = platform === "win" ? ".exe" : "";
-  return ["ffmpeg", "ffprobe"].every((binary) =>
-    fs.existsSync(
-      path.join(
-        projectRoot,
-        "resources",
-        "ffmpeg",
-        platform,
-        arch,
-        `${binary}${ext}`,
-      ),
-    ),
-  );
+  const expected = getExpectedChecksums(platform, arch);
+  if (!expected) return false;
+  return ["ffmpeg", "ffprobe"].every((binary) => {
+    const file = path.join(
+      projectRoot,
+      "resources",
+      "ffmpeg",
+      platform,
+      arch,
+      binary + (platform === "win" ? ".exe" : ""),
+    );
+    return fs.existsSync(file) && computeSha256(file) === expected[binary];
+  });
 }
 
 // ─── Main ────────────────────────────────────────────────────────────────────
@@ -588,7 +577,7 @@ async function main() {
     const urlSegment = PLATFORM_URL_SEGMENT[platform];
     const filename = `ffmpeg_${urlSegment}_${arch}.7z`;
     const url = `${base}/${filename}`;
-    const tmpFile = path.join(projectRoot, filename);
+
     const destDir = path.join(
       projectRoot,
       "resources",
@@ -600,6 +589,7 @@ async function main() {
       path.join(os.tmpdir(), `conv2-ffmpeg-${platform}-${arch}-`),
     );
 
+    const tmpFile = path.join(stagingDir, filename);
     const cleanup = () => {
       try {
         fs.rmSync(stagingDir, { recursive: true, force: true });

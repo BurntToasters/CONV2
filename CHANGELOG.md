@@ -20,7 +20,10 @@
 - **Breaking:** CONV2 2 is a new application with the identifier `run.rosie.conv2`. CONV2 1 cannot auto-update to CONV2 2 through its own updater; the final v1 release offers a guided in-app upgrade, and the first launch of v2 imports your v1 settings automatically.
 - **NEW - v1 Data Import:** On first launch, v2 imports v1 settings from the old profile folder, including window state and the GPU encoder probe cache. v1 files are never modified. An interrupted import retries on the next launch.
 - **NEW - Updater:** Signed Tauri update manifests with separate stable and beta channels, verified with a Minisign key before install. Update downloads on macOS use compact per-architecture archives.
-- **NEW - Sidecars:** The bundled binaries are renamed `conv2-ffmpeg` and `conv2-ffprobe` and are verified against the checksum manifest before every run and at build time.
+- **NEW - Sidecars:** The bundled binaries are renamed `conv2-ffmpeg` and `conv2-ffprobe` and are checked against the checksum manifest at build time. Runtime checks use the manifest or the signed macOS bundle identity and cache successful verification.
+- **Conversion:** Fixed NVIDIA encoder options, odd frame dimensions, cover-art selection and remux validation across audio tracks. GIF conversion uses a separate palette pass to reduce peak memory.
+- **File recovery:** CONV2 verifies the output before trashing an original. It retains changed sources, preserves incomplete recoveries and reports when a selected output folder is unavailable.
+- **Desktop:** Finder opens media during startup or while Settings is open. A failed single-file conversion offers Retry, and keyboard focus stays in the active dialog.
 - **Windows:** The NSIS installer is now the only installer. MSI and Portable packages are retired, and the Microsoft Store package is an MSIX bundle under the existing Store product.
 - **macOS:** The minimum system version is now macOS 15.
 - **Linux:** Public releases ship the x64 AppImage and the x64 Flatpak sideload. arm64 build wiring remains for the future.

@@ -418,7 +418,13 @@ pub struct VideoInfo {
     pub color_space: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color_range: Option<String>,
-    /// First audio stream's codec, used for remux container compatibility.
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub mapped_audio_codecs: Vec<String>,
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub interlaced: bool,
+    /// First audio stream's codec, displayed by existing clients.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_codec: Option<String>,
     /// Codec names of every subtitle stream, in subtitle-stream order.

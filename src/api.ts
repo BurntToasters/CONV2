@@ -42,11 +42,11 @@ export interface Conv2RendererApi {
   getDefaultSettings: () => Promise<Ipc.AppSettings>;
   saveSettings: (settings: SaveSettingsPayload) => Promise<void>;
   resetSettings: () => Promise<Ipc.AppSettings>;
-  checkForUpdates: () => Promise<void>;
-  downloadUpdate: () => Promise<void>;
-  installUpdate: () => Promise<void>;
-  cancelUpdateDownload: () => Promise<void>;
-  setUpdateChannel: (channel: Ipc.UpdateChannel) => Promise<void>;
+  checkForUpdates: () => Promise<Ipc.UpdateStatePayload>;
+  downloadUpdate: () => Promise<Ipc.UpdateStatePayload>;
+  installUpdate: () => Promise<Ipc.UpdateStatePayload>;
+  cancelUpdateDownload: () => Promise<Ipc.UpdateStatePayload>;
+  setUpdateChannel: (channel: Ipc.UpdateChannel) => Promise<Ipc.UpdateStatePayload>;
   getDistributionChannel: () => Promise<string>;
   onUpdateState: (callback: (payload: Ipc.UpdateStatePayload) => void) => () => void;
   checkFFmpeg: () => Promise<Ipc.FFmpegStatus>;
@@ -65,7 +65,7 @@ export interface Conv2RendererApi {
   notifySettingsFlushed: (generation: number) => Promise<void>;
   setConversionMenuState: (state: Ipc.ConversionMenuStatePayload) => Promise<void>;
   logError: (message: string) => void;
-  onAppMenuAction: (callback: (event: AppMenuActionEvent) => void) => () => void;
+  onAppMenuAction: (callback: (event: AppMenuActionEvent) => void) => Promise<() => void>;
   minimizeWindow: () => Promise<void>;
   toggleMaximizeWindow: () => Promise<void>;
   closeWindow: () => Promise<void>;
@@ -209,7 +209,11 @@ export const api: Conv2RendererApi = {
   notifySettingsFlushed: (generation) => call('notify_settings_flushed', { generation }),
   setConversionMenuState: (state) => call('set_conversion_menu_state', { state }),
   logError: (message) => fire('log_error', { message }),
-  onAppMenuAction: (callback) => subscribe('app-menu-action', callback),
+  onAppMenuAction: async (callback) => {
+    const subscription = subscribeReady('app-menu-action', callback);
+    await subscription.ready;
+    return subscription.unsubscribe;
+  },
   minimizeWindow: () => getCurrentWindow().minimize(),
   toggleMaximizeWindow: () => getCurrentWindow().toggleMaximize(),
   closeWindow: () => getCurrentWindow().close(),

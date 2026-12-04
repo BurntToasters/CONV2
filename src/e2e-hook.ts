@@ -2,6 +2,7 @@
 // Comparing the Vite define directly lets Rollup drop this chunk in
 // production builds.
 import { api, type AppMenuActionEvent, type Conv2RendererApi } from './api';
+import { handleAppMenuAction } from './conv2Engine';
 import type * as Ipc from './generated/ipc-types';
 
 interface Collected {
@@ -47,13 +48,14 @@ export async function installE2eHookIfEnabled(): Promise<void> {
   api.onConversionProgress((progress) => collected.progress.push(progress));
   api.onConversionLog((message) => collected.logs.push(message));
   api.onGPUEncoderError((error) => collected.gpuErrors.push(error));
-  api.onAppMenuAction((event) => collected.menuActions.push(event));
+  await api.onAppMenuAction((event) => collected.menuActions.push(event));
 
   const original = {
     selectInputFiles: api.selectInputFiles,
     selectOutputDirectory: api.selectOutputDirectory,
   };
   const helpers = {
+    deliverMenuAction: handleAppMenuAction,
     collected: (): Collected => structuredClone(collected),
     resetCollected: (): void => {
       collected.snapshots.length = 0;

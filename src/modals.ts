@@ -27,14 +27,14 @@ export const getTopVisibleModal = (): HTMLDivElement | null => {
   if (elements.errorDetailsModal.classList.contains('visible')) {
     return elements.errorDetailsModal;
   }
-  if (elements.settingsModal.classList.contains('visible')) {
-    return elements.settingsModal;
-  }
   if (elements.logsModal.classList.contains('visible')) {
     return elements.logsModal;
   }
   if (elements.creditsModal.classList.contains('visible')) {
     return elements.creditsModal;
+  }
+  if (elements.settingsModal.classList.contains('visible')) {
+    return elements.settingsModal;
   }
   return null;
 };

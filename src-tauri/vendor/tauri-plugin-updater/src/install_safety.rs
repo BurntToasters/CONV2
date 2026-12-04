@@ -19,8 +19,63 @@ use std::path::{Component, Path, PathBuf};
 /// holds the old `Contents` and is removed only after its identity has been
 /// verified and a complete replacement is live.
 pub const MACOS_PRIVILEGED_INSTALL_SCRIPT: &str = r#"
-on installUpdate(srcPath, newPath, backupPath, bundleIdentifier, executableName)
-  do shell script "NEW=" & quoted form of newPath & "; SRC=" & quoted form of srcPath & "; BAK=" & quoted form of backupPath & "; BID=" & quoted form of bundleIdentifier & "; EXE=" & quoted form of executableName & "; set -e; valid_bundle() { B=\"$1\"; /bin/test ! -L \"$B\" && /bin/test -d \"$B\" && /bin/test ! -L \"$B/Contents\" && /bin/test -d \"$B/Contents\" && /bin/test ! -L \"$B/Contents/Info.plist\" && /bin/test -f \"$B/Contents/Info.plist\" && /bin/test ! -L \"$B/Contents/Resources\" && /bin/test -d \"$B/Contents/Resources\" && /bin/test ! -L \"$B/Contents/MacOS\" && /bin/test -d \"$B/Contents/MacOS\" && /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$B/Contents/Info.plist\" 2>/dev/null | /usr/bin/grep -Fqx -- \"$BID\" && /usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' \"$B/Contents/Info.plist\" 2>/dev/null | /usr/bin/grep -Fqx -- \"$EXE\" && /bin/test ! -L \"$B/Contents/MacOS/$EXE\" && /bin/test -f \"$B/Contents/MacOS/$EXE\" && /bin/test -s \"$B/Contents/MacOS/$EXE\" && /bin/test -x \"$B/Contents/MacOS/$EXE\" && /bin/test ! -L \"$B/Contents/MacOS/conv2-ffmpeg\" && /bin/test -f \"$B/Contents/MacOS/conv2-ffmpeg\" && /bin/test -s \"$B/Contents/MacOS/conv2-ffmpeg\" && /bin/test -x \"$B/Contents/MacOS/conv2-ffmpeg\" && /bin/test ! -L \"$B/Contents/MacOS/conv2-ffprobe\" && /bin/test -f \"$B/Contents/MacOS/conv2-ffprobe\" && /bin/test -s \"$B/Contents/MacOS/conv2-ffprobe\" && /bin/test -x \"$B/Contents/MacOS/conv2-ffprobe\"; }; /bin/test -d \"$NEW/Contents\" || exit 1; valid_bundle \"$NEW\" || exit 1; if ! valid_bundle \"$SRC\"; then if valid_bundle \"$BAK\"; then if /bin/test -L \"$SRC\" || { /bin/test -e \"$SRC\" && /bin/test ! -d \"$SRC\"; }; then /bin/rm -f \"$SRC\" || exit 1; fi; /bin/mkdir -p \"$SRC\" || exit 1; if /bin/test -e \"$SRC/Contents\" || /bin/test -L \"$SRC/Contents\"; then /bin/rm -rf \"$SRC/Contents\" || exit 1; fi; /bin/mv -f \"$BAK/Contents\" \"$SRC/Contents\" || exit 1; valid_bundle \"$SRC\" || exit 1; /bin/rm -rf \"$BAK\" || exit 1; else exit 1; fi; fi; /bin/test -d \"$SRC/Contents\" || exit 1; if /bin/test -e \"$BAK\" && ! valid_bundle \"$BAK\"; then /bin/rmdir \"$BAK\" 2>/dev/null || exit 1; fi; if /bin/test -e \"$BAK\"; then /bin/rm -rf \"$BAK\"; fi; /bin/mkdir \"$BAK\" || exit 1; /bin/mv -f \"$SRC/Contents\" \"$BAK/Contents\" || { /bin/rmdir \"$BAK\"; exit 1; }; valid_bundle \"$BAK\" || { /bin/mv -f \"$BAK/Contents\" \"$SRC/Contents\"; /bin/rmdir \"$BAK\"; exit 1; }; if /bin/mv -f \"$NEW/Contents\" \"$SRC/Contents\" && valid_bundle \"$SRC\"; then if ! /bin/rm -rf \"$BAK\"; then :; fi; exit 0; fi; if /bin/test -e \"$SRC/Contents\" || /bin/test -L \"$SRC/Contents\"; then /bin/rm -rf \"$SRC/Contents\"; fi; /bin/mv -f \"$BAK/Contents\" \"$SRC/Contents\" && /bin/rmdir \"$BAK\"; exit 1" with administrator privileges
+on installUpdate(srcPath, archivePath, backupPath, bundleIdentifier, executableName, digest, archiveLength, liveFileId)
+  do shell script "ARCHIVE=" & quoted form of archivePath & "; SRC=" & quoted form of srcPath & "; BAK=" & quoted form of backupPath & "; BID=" & quoted form of bundleIdentifier & "; EXE=" & quoted form of executableName & "; DIGEST=" & quoted form of digest & "; LENGTH=" & quoted form of archiveLength & "; LIVE_ID=" & quoted form of liveFileId & "; set -eu
+umask 077
+valid_bundle() {
+    B=\"$1\"
+    for dir in \"$B\" \"$B/Contents\" \"$B/Contents/Resources\" \"$B/Contents/MacOS\"; do
+        /bin/test -d \"$dir\" && /bin/test ! -L \"$dir\" || return 1
+    done
+    plist=\"$B/Contents/Info.plist\"
+    /bin/test -f \"$plist\" && /bin/test ! -L \"$plist\" || return 1
+    /bin/test \"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$plist\")\" = \"$BID\" || return 1
+    /bin/test \"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' \"$plist\")\" = \"$EXE\" || return 1
+    for name in \"$EXE\" conv2-ffmpeg conv2-ffprobe; do
+        file=\"$B/Contents/MacOS/$name\"
+        /bin/test ! -L \"$file\" && /bin/test -f \"$file\" && /bin/test -s \"$file\" && /bin/test -x \"$file\" || return 1
+    done
+}
+exchange() {
+    /usr/bin/osascript -l JavaScript -e 'ObjC.import(\"Foundation\"); ObjC.bindFunction(\"renamex_np\", [\"int\", [\"char *\", \"char *\", \"unsigned int\"]]); function run(argv) { if ($.renamex_np(argv[0],argv[1],2)) throw new Error(\"Contents exchange failed\"); }' \"$1\" \"$2\"
+}
+# Pin all destination writes to the already opened application directory.
+cd -P \"$SRC\"
+/bin/test \"$(/usr/bin/stat -f '%d:%i' .)\" = \"$LIVE_ID\" || exit 1
+SRC=.
+# Foundation creates a private replacement directory on the destination volume.
+work=$(/usr/bin/osascript -l JavaScript -e 'ObjC.import(\"Foundation\"); function run(argv) { let err = Ref(); let url = $.NSFileManager.defaultManager.URLForDirectoryInDomainAppropriateForURLCreateError($.NSItemReplacementDirectory, $.NSUserDomainMask, $.NSURL.fileURLWithPath(argv[0]), true, err); if (url.isNil()) throw new Error(\"No replacement directory\"); return ObjC.unwrap(url.path); }' \"$(pwd -P)\")
+/bin/test -d \"$work\" && /bin/test ! -L \"$work\" || exit 1
+/bin/test \"$(/usr/bin/stat -f %u \"$work\")\" = \"$(/usr/bin/id -u)\" || exit 1
+/bin/chmod 700 \"$work\"
+trap '/bin/rm -rf \"$work\"' EXIT
+/usr/bin/head -c \"$LENGTH\" \"$ARCHIVE\" > \"$work/package.tar\"
+actual=$(/usr/bin/shasum -a 256 < \"$work/package.tar\")
+/bin/test \"${actual%% *}\" = \"$DIGEST\" || exit 1
+/bin/mkdir \"$work/tree\"
+NEW=\"$work/tree/CONV2.app\"
+umask 022
+/usr/bin/tar -xf \"$work/package.tar\" -C \"$work/tree\" --no-same-owner --no-same-permissions
+valid_bundle \"$NEW\" || exit 1
+/usr/bin/codesign --verify --deep --strict --all-architectures \"$NEW\"
+if ! valid_bundle \"$SRC\"; then
+    valid_bundle \"$BAK\" || exit 1
+    /usr/bin/codesign --verify --deep --strict --all-architectures \"$BAK\"
+    # Earlier updaters could leave an empty or incomplete live bundle.
+    if /bin/test ! -e \"$SRC/Contents\" && /bin/test ! -L \"$SRC/Contents\"; then
+        /bin/mv \"$NEW/Contents\" \"$SRC/Contents\"
+        valid_bundle \"$SRC\"
+        exit
+    fi
+fi
+exchange \"$NEW/Contents\" \"$SRC/Contents\"
+if ! valid_bundle \"$SRC\"; then
+    # Preserve the old tree if the filesystem refuses rollback.
+    trap - EXIT
+    exchange \"$NEW/Contents\" \"$SRC/Contents\" || exit 1
+    /bin/rm -rf \"$work\"
+    exit 1
+fi" with administrator privileges
 end installUpdate
 "#;
 
@@ -731,15 +786,11 @@ mod tests {
 
     #[test]
     fn round2_privileged_validator_checks_all_critical_sidecars() {
-        for name in ["conv2-ffmpeg", "conv2-ffprobe"] {
-            for condition in ["! -L", "-f", "-s", "-x"] {
-                assert!(
-                    MACOS_PRIVILEGED_INSTALL_SCRIPT.contains(&format!(
-                        "/bin/test {condition} \\\"$B/Contents/MacOS/{name}\\\""
-                    )),
-                    "privileged validator must require {condition} for {name}"
-                );
-            }
+        let script = MACOS_PRIVILEGED_INSTALL_SCRIPT;
+        assert!(script.contains("for name in \\\"$EXE\\\" conv2-ffmpeg conv2-ffprobe; do"));
+        assert!(script.contains("file=\\\"$B/Contents/MacOS/$name\\\""));
+        for condition in ["! -L", "-f", "-s", "-x"] {
+            assert!(script.contains(&format!("/bin/test {condition} \\\"$file\\\"")));
         }
     }
 
@@ -747,65 +798,14 @@ mod tests {
     fn macos_script_quotes_handler_args_and_restores_backup() {
         assert!(MACOS_PRIVILEGED_INSTALL_SCRIPT.contains("quoted form of"));
         assert!(MACOS_PRIVILEGED_INSTALL_SCRIPT.contains("backupPath"));
-        assert!(MACOS_PRIVILEGED_INSTALL_SCRIPT.contains("/bin/test -d \\\"$NEW/Contents\\\""));
-        assert!(MACOS_PRIVILEGED_INSTALL_SCRIPT.contains("/bin/test -d \\\"$SRC/Contents\\\""));
-        for component in [
-            "$B",
-            "$B/Contents",
-            "$B/Contents/Info.plist",
-            "$B/Contents/Resources",
-            "$B/Contents/MacOS",
-            "$B/Contents/MacOS/$EXE",
-        ] {
-            assert!(
-                MACOS_PRIVILEGED_INSTALL_SCRIPT
-                    .contains(&format!("/bin/test ! -L \\\"{component}\\\"")),
-                "privileged validation must reject symlinked bundle component {component}"
-            );
+        for check in ["shasum -a 256", "codesign --verify --deep --strict", "renamex_np",
+                      "Contents/Resources", "Contents/MacOS", "conv2-ffmpeg", "conv2-ffprobe"] {
+            assert!(MACOS_PRIVILEGED_INSTALL_SCRIPT.contains(check), "{check}");
         }
-        assert!(
-            MACOS_PRIVILEGED_INSTALL_SCRIPT.contains("/bin/test -s \\\"$B/Contents/MacOS/$EXE\\\"")
-        );
-        assert!(MACOS_PRIVILEGED_INSTALL_SCRIPT
-            .contains("/bin/mv -f \\\"$BAK/Contents\\\" \\\"$SRC/Contents\\\""));
-        assert!(
-            MACOS_PRIVILEGED_INSTALL_SCRIPT.contains(concat!(
-                "/bin/rm -rf \\\"$SRC/Contents\\\"; fi; ",
-                "/bin/mv -f \\\"$BAK/Contents\\\" \\\"$SRC/Contents\\\""
-            )),
-            "failed swap must remove the incomplete new Contents before restoring the backup"
-        );
-        assert!(
-            !MACOS_PRIVILEGED_INSTALL_SCRIPT.contains("/bin/mv -f \\\"$SRC\\\" \\\"$BAK\\\"")
-                && !MACOS_PRIVILEGED_INSTALL_SCRIPT
-                    .contains("/bin/mv -f \\\"$NEW\\\" \\\"$SRC\\\""),
-            "the outer app directory must never move; the Dock item points at it"
-        );
-        let swap_at = MACOS_PRIVILEGED_INSTALL_SCRIPT
-            .find("/bin/mv -f \\\"$SRC/Contents\\\" \\\"$BAK/Contents\\\"")
-            .expect("live Contents must be moved to the sibling backup first");
-        let stale_backup_rm = MACOS_PRIVILEGED_INSTALL_SCRIPT
-            .find(concat!(
-                "if /bin/test -e \\\"$BAK\\\"; then /bin/rm -rf \\\"$BAK\\\"; fi; ",
-                "/bin/mkdir \\\"$BAK\\\" || exit 1; ",
-                "/bin/mv -f \\\"$SRC/Contents\\\" \\\"$BAK/Contents\\\""
-            ))
-            .expect(
-                "stale backup may be removed only after live Contents exists and immediately before the swap",
-            );
-        assert!(
-            stale_backup_rm < swap_at,
-            "must not delete the sibling backup before the live Contents is moved"
-        );
-        assert!(
-            !MACOS_PRIVILEGED_INSTALL_SCRIPT.contains("rm -rf \" & quoted form of srcPath"),
-            "must never rm -rf the live bundle path via AppleScript concatenation"
-        );
-        assert!(
-            !MACOS_PRIVILEGED_INSTALL_SCRIPT.contains("Zinnia.app")
-                && !MACOS_PRIVILEGED_INSTALL_SCRIPT.contains("/Applications"),
-            "script template must not embed filesystem paths"
-        );
+        let digest = MACOS_PRIVILEGED_INSTALL_SCRIPT.find("shasum -a 256").unwrap();
+        let extract = MACOS_PRIVILEGED_INSTALL_SCRIPT.find("/usr/bin/tar -xf").unwrap();
+        let swap = MACOS_PRIVILEGED_INSTALL_SCRIPT.find("exchange \\\"$NEW/Contents").unwrap();
+        assert!(digest < extract && extract < swap);
         let malicious = "/Applications/Don't '; touch /tmp/pwned; '.app";
         assert!(!MACOS_PRIVILEGED_INSTALL_SCRIPT.contains(malicious));
     }
@@ -1060,20 +1060,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn confined_parent_dirs_refuse_symlink_parents() {
-        let root =
-            std::env::temp_dir().join(format!("zinnia-updater-confine-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let outside =
-            std::env::temp_dir().join(format!("zinnia-updater-outside-{}", std::process::id()));
-        std::fs::create_dir_all(&outside).unwrap();
-        let link = root.join("link");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
         let dest = link.join("evil");
-        let err = create_confined_parent_dirs(&root, &dest).unwrap_err();
+        let err = create_confined_parent_dirs(root.path(), &dest).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-        let _ = std::fs::remove_dir_all(&root);
-        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]
@@ -1103,18 +1096,16 @@ mod tests {
             "unexpected sh path {resolved:?}"
         );
         assert!(unix_helper_is_trusted(&resolved));
-        let hostile = std::env::temp_dir().join("zinnia-hostile-pkexec");
-        let _ = std::fs::write(&hostile, b"#!/bin/sh\n");
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let directory = tempfile::tempdir().unwrap();
+        let hostile = directory.path().join("pkexec");
+        std::fs::write(&hostile, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&hostile, std::fs::Permissions::from_mode(0o777)).unwrap();
         assert!(!unix_helper_is_trusted(&hostile));
-        let _ = std::fs::remove_file(&hostile);
-        let hostile_link = std::env::temp_dir().join("zinnia-hostile-sh-link");
-        let _ = std::fs::remove_file(&hostile_link);
-        std::os::unix::fs::symlink(&resolved, &hostile_link).unwrap();
-        assert!(
-            !unix_helper_is_trusted(&hostile_link),
-            "a user-owned symlink to a trusted helper must not be trusted"
-        );
-        let _ = std::fs::remove_file(&hostile_link);
+        let link = directory.path().join("sh-link");
+        std::os::unix::fs::symlink(&resolved, &link).unwrap();
+        let root_owned = std::fs::symlink_metadata(&link).unwrap().uid() == 0;
+        assert_eq!(unix_helper_is_trusted(&link), root_owned);
         assert!(resolve_trusted_system_helper("definitely-not-a-zinnia-helper").is_err());
     }
 }

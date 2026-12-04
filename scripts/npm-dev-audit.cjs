@@ -13,8 +13,7 @@ const REVIEWED_ADVISORIES = new Map([
   ["GHSA-7PQW-9J4J-H8Q3", "extract-zip"],
   ["GHSA-5C6J-R48X-RMVQ", "serialize-javascript"],
   ["GHSA-QJ8W-GFJ5-8C6V", "serialize-javascript"],
-  // GHSA-C475-QRG2-PJ4R is fixed through the get-uri-scoped basic-ftp 6.2.1
-  // override in package.json; this version is outside the affected range.
+  // GHSA-C475-QRG2-PJ4R previously affected basic-ftp. The current dependency graph omits it.
   ["GHSA-VFJ7-8CJW-P6XM", "braces"],
 ]);
 const REVIEWED_ADVISORY_RATIONALES = new Map([

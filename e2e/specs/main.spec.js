@@ -478,46 +478,92 @@ describe("CONV2 main window", () => {
     });
     assert.deepEqual(listOutputs(stripped), ["myclipwithspaces_converted.mp4"]);
 
-    // A missing request folder falls back to the settings folder, and with no
-    // usable settings folder to the input's own folder (v1's order).
     const missing = path.join(OUTPUT, "does-not-exist");
-    const viaSettings = await runQueue({
+    const refused = await runQueue({
       inputs: ["video-only.mp4"],
       presetId: "remux-mp4",
       outputDirectory: missing,
     });
-    assert.equal(viaSettings.final.items[0].status, "done");
-    assert.equal(path.dirname(viaSettings.final.items[0].outputPath), OUTPUT);
-    await api("saveSettings", { outputDirectory: "" });
-    const viaInput = await runQueue({
-      inputs: ["video-only.mp4"],
-      presetId: "remux-mp4",
-      outputDirectory: missing,
+    assert.equal(refused.final.items[0].status, "failed");
+    assert.equal(refused.final.items[0].outputPath, undefined);
+    assert.ok(!fs.existsSync(missing));
+    if (process.platform !== "win32") {
+      const siblings = freshOutput("trailing-space-input");
+      const normal = path.join(siblings, "sample.mp4");
+      fs.writeFileSync(normal, "different file");
+      fs.copyFileSync(FILES["source.mp4"], normal + " ");
+      const named = await runQueue({
+        inputs: [normal + " "],
+        presetId: "remux-mp4",
+        outputDirectory: out,
+      });
+      assert.equal(named.final.items[0].status, "done");
+      assert.equal(fs.readFileSync(normal, "utf8"), "different file");
+    }
+    const originals = freshOutput("original-identity");
+    const original = path.join(originals, "original.mp4");
+    const slice = spawnSync(env.CONV2_E2E_FFMPEG, [
+      "-v",
+      "error",
+      "-i",
+      FILES["long.mp4"],
+      "-t",
+      "8",
+      "-c",
+      "copy",
+      original,
+    ]);
+    assert.equal(slice.status, 0);
+    const admittedHash = sha256File(original);
+    const replacement = "replacement bytes";
+    let publishedHash;
+    await api("saveSettings", { moveOriginalToTrashOnSuccess: true });
+    try {
+      await helper("resetCollected");
+      await helper("startQueueDetached", {
+        inputPaths: [original],
+        presetId: "h264-quality",
+        gpu: "cpu",
+        outputDirectory: out,
+      });
+      await browser.waitUntil(
+        async () => (await helper("collected")).progress.length > 0,
+        {
+          interval: 25,
+          timeout: 30000,
+          timeoutMsg: "conversion must have opened the original",
+        },
+      );
+      fs.renameSync(original, original + ".held");
+      fs.writeFileSync(original, replacement);
+      const { final } = await waitForQueueEnd();
+      assert.equal(final.items[0].status, "done");
+      assert.equal(fs.readFileSync(original, "utf8"), replacement);
+      assert.equal(sha256File(original + ".held"), admittedHash);
+      publishedHash = sha256File(final.items[0].outputPath);
+    } finally {
+      await api("saveSettings", { moveOriginalToTrashOnSuccess: false });
+    }
+    record("output-naming", {
+      admittedSha256: admittedHash,
+      replacementSha256: sha256File(original),
+      convertedSha256: publishedHash,
+      preexistingOutputSha256: before,
     });
-    assert.equal(
-      path.dirname(viaInput.final.items[0].outputPath),
-      path.dirname(FILES["video-only.mp4"]),
-    );
-    await api("saveSettings", { outputDirectory: OUTPUT });
-    assert.ok(!fs.existsSync(missing), "the bad folder is not created");
-    assert.ok(fs.existsSync(FILES["source.mp4"]), "the original is kept");
-    record("output-naming");
   });
 
-  it("sweeps stale staging folders of dead processes before a batch", async () => {
+  it("sweeps only unlocked empty stages before a batch", async () => {
     const out = freshOutput("stage-sweep");
-    // 2000000000 fits a signed pid_t and exceeds every OS pid limit, so the
-    // app's liveness check reads it as dead on every platform.
-    const stale = ".conv2-stage-2000000000-0";
-    // A live process keeps its staging folder, and so does a folder that holds
-    // anything but plain files (the sweep never recurses into a surprise).
+    const stale = ".conv2-stage-v2-disposable";
+    const legacy = ".conv2-stage-2000000000-0";
     const live = `.conv2-stage-${process.pid}-0`;
-    const nested = ".conv2-stage-2000000001-0";
-    fs.mkdirSync(path.join(out, stale));
-    fs.writeFileSync(path.join(out, stale, "x"), "left by a crashed run");
-    fs.mkdirSync(path.join(out, live));
-    fs.writeFileSync(path.join(out, live, "x"), "owned by a live process");
-    fs.mkdirSync(path.join(out, nested, "sub"), { recursive: true });
+    const nested = ".conv2-stage-v2-recovery";
+    for (const name of [stale, legacy, live, nested])
+      fs.mkdirSync(path.join(out, name));
+    for (const name of [stale, nested])
+      fs.writeFileSync(path.join(out, name, "lease"), "CONV2 stage v2\n");
+    for (const name of [legacy, live, nested])
+      fs.writeFileSync(path.join(out, name, "x"), "preserve these bytes");
 
     const { final } = await runQueue({
       inputs: ["source.mp4", "video-only.mp4"],
@@ -530,11 +576,11 @@ describe("CONV2 main window", () => {
     );
     assert.ok(!fs.existsSync(path.join(out, stale)), "the dead pid's stage");
     assert.ok(fs.existsSync(path.join(out, live, "x")), "a live pid's stage");
-    assert.ok(fs.existsSync(path.join(out, nested, "sub")), "a nested stage");
+    assert.ok(fs.existsSync(path.join(out, nested, "x")), "recoverable output");
     const names = listOutputs(out);
     assert.deepEqual(
       names.filter((name) => name.startsWith(".conv2-stage-")).sort(),
-      [live, nested].sort(),
+      [legacy, live, nested].sort(),
       "only the seeded live and nested stage folders remain; the app's own are gone",
     );
     assert.deepEqual(
@@ -551,7 +597,8 @@ describe("CONV2 main window", () => {
     }
     fs.rmSync(path.join(out, live), { recursive: true, force: true });
     fs.rmSync(path.join(out, nested), { recursive: true, force: true });
-    record("stale-stage-sweep", { swept: stale, kept: [live, nested] });
+    fs.rmSync(path.join(out, legacy), { recursive: true, force: true });
+    record("stale-stage-sweep", { swept: stale, kept: [legacy, live, nested] });
   });
 
   it("applies the advanced-format tier each preset names", async function () {
@@ -655,10 +702,7 @@ describe("CONV2 main window", () => {
         facts.pixFmt = video.pix_fmt;
       }
       if (format === "gif" || format === "webp") {
-        assert.ok(
-          command.includes(`min(source_fps,${wanted.fps})`),
-          `${id} fps`,
-        );
+        assert.ok(command.includes(`floor(t*${wanted.fps}`), `${id} fps`);
         assert.ok(
           command.includes(`'min(${wanted.maxDimension},iw)'`),
           `${id} size`,
@@ -673,10 +717,14 @@ describe("CONV2 main window", () => {
       }
       if (format === "gif") {
         assert.ok(
-          command.includes(`max_colors=${wanted.maxColors}`),
+          logs.some(
+            (line) =>
+              line.includes("Running command: ffmpeg") &&
+              line.includes(`max_colors=${wanted.maxColors}`),
+          ),
           `${id} colors`,
         );
-        // The source runs at 15 fps for 2 s: the tier's cap sets the frame count.
+        // The timestamp cap keeps at most one frame per output interval.
         const frames = countVideoFrames(item.outputPath);
         const expected = 2 * Math.min(15, wanted.fps);
         assert.ok(
@@ -736,6 +784,24 @@ describe("CONV2 main window", () => {
       () => undefined,
     );
     assert.equal(typeof (await api("getSettings")).showDebugOutput, "boolean");
+
+    for (const [requested, effective] of [
+      [512, 320],
+      [151, 160],
+    ]) {
+      await api("saveSettings", {
+        advancedFormatSettings: {
+          avi: {
+            tiers: { balanced: { audioBitrateKbps: requested } },
+          },
+        },
+      });
+      assert.equal(
+        readSettingsFile().advancedFormatSettings.avi.tiers.balanced
+          .audioBitrateKbps,
+        effective,
+      );
+    }
 
     // Reset restores the defaults; the profile baseline is put back after.
     const defaults = await api("getDefaultSettings");
@@ -928,6 +994,8 @@ describe("CONV2 main window", () => {
       false,
       "no partial output for the corrupt file",
     );
+    assert.equal(await $("#retryFailedQueueBtn").isDisplayed(), true);
+    mode("single-failure-offers-retry");
     mode("corrupt-file-reports-and-recovers");
 
     // A mixed batch lists every file and offers Retry for the failed one.
@@ -1023,7 +1091,27 @@ describe("CONV2 main window", () => {
     await browser.execute(() => document.getElementById("settingsBtn").focus());
     await $("#settingsBtn").click();
     await $("#settingsModal").waitForDisplayed({ timeout: 5000 });
-    await browser.pause(300);
+    await $("#settingsDebugTab").click();
+    if (!(await $("#debugOutputCheck").isSelected())) {
+      await $("label:has(#debugOutputCheck)").click();
+    }
+    await helper("deliverMenuAction", {
+      action: "open-files",
+      payload: { paths: [FILES["source.mp4"]] },
+    });
+    await expectNames([], "file waits while Settings is active");
+    await helper("deliverMenuAction", { action: "show-logs" });
+    await $("#logsModal").waitForDisplayed();
+    await browser.execute(() => document.getElementById("copyLogsBtn").focus());
+    await browser.keys("Tab");
+    assert.equal(
+      await browser.execute(() => document.activeElement?.id),
+      "closeLogs",
+    );
+    await browser.keys("Escape");
+    await $("#logsModal").waitForDisplayed({ reverse: true });
+    assert.equal(await $("#settingsModal").isDisplayed(), true);
+    mode("nested-logs-traps-focus");
     await browser.keys("Escape");
     await $("#settingsModal").waitForDisplayed({
       timeout: 5000,
@@ -1034,8 +1122,11 @@ describe("CONV2 main window", () => {
     );
     assert.equal(focused, "settingsBtn");
     mode("settings-escape-restores-focus");
+    await expectNames(["source.mp4"], "file delivered after closing Settings");
+    await $("#clearSelectedFilesBtn").click();
+    mode("deferred-open-files");
 
-    assert.equal(modes.length, 16, `modes: ${modes.join(", ")}`);
+    assert.equal(modes.length, 19, `modes: ${modes.join(", ")}`);
     record("ui-failure-modes", { modes });
   });
 
@@ -1095,13 +1186,7 @@ describe("CONV2 main window", () => {
         passes: report.passes,
       });
     }
-    // Findings that predate 2.0 (v1 shipped the same accent colors): white text
-    // on the Convert button is below 4.5:1 in two themes. Listed exactly, so a
-    // new violation fails the run and so does fixing one without updating this.
-    const KNOWN = {
-      dark: ["color-contrast:#convertBtn"],
-      "midnight-blue": ["color-contrast:#convertBtn"],
-    };
+    const KNOWN = {};
     const found = (report) =>
       report.violations
         .flatMap((violation) =>
@@ -1231,14 +1316,23 @@ describe("CONV2 main window", () => {
     const closeAt = Date.now();
     // The change handler queues its save on the settings save queue; closing in
     // the same turn means the close flow, not the page, has to drain it.
-    await browser.execute((checked) => {
-      const box = document.getElementById("removeSpacesCheck");
-      box.checked = checked;
-      box.dispatchEvent(new Event("change", { bubbles: true }));
-      void window.__TAURI__.window.getCurrentWindow().close();
-    }, target);
+    try {
+      await browser.execute((checked) => {
+        const box = document.getElementById("removeSpacesCheck");
+        box.checked = checked;
+        box.dispatchEvent(new Event("change", { bubbles: true }));
+        void window.__TAURI__.window.getCurrentWindow().close();
+      }, target);
+    } catch (error) {
+      // Closing the last window can stop the driver before its HTTP reply.
+      if (!/ECONNREFUSED|ECONNRESET|UND_ERR_SOCKET/.test(String(error))) {
+        throw error;
+      }
+    }
     await browser.waitUntil(
-      () => readNewLog().includes("Settings flushed; closing main window."),
+      () =>
+        readNewLog().includes("Settings flushed; closing main window.") &&
+        readNewLog().includes("Main window closed."),
       {
         timeout: 20_000,
         interval: 250,

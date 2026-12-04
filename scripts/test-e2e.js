@@ -256,7 +256,21 @@ async function runE2e(timing, options = {}) {
   reexecUnderXvfb();
   const startedAt = new Date().toISOString();
   // Recorded before the build so it describes the source the binary came from.
-  const worktree = gitWorktreeState();
+  const sourceIdentity = () => ({
+    version: JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"),
+    ).version,
+    commit: gitCommit(),
+    sourceTree: gitSourceTree(),
+    ...gitWorktreeState(),
+    packageLockSha256: sha256(
+      fs.readFileSync(path.join(REPO_ROOT, "package-lock.json")),
+    ),
+    cargoLockSha256: sha256(
+      fs.readFileSync(path.join(REPO_ROOT, "src-tauri", "Cargo.lock")),
+    ),
+  });
+  const startingIdentity = sourceIdentity();
   // Resolve and check the test tools first: a missing FFmpeg or FFprobe must
   // fail in seconds, not after the full build. Sidecars are staged first, as
   // the lookup only sees staged ones; the build then skips that step.
@@ -424,9 +438,6 @@ async function runE2e(timing, options = {}) {
       scenarios,
       screenshotDir,
     );
-    const packageJson = JSON.parse(
-      fs.readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"),
-    );
     const scenarioProblems =
       fullSuite || selectedGroups.length > 0 || profileName !== null
         ? scenarioOutcomeProblems(
@@ -447,6 +458,19 @@ async function runE2e(timing, options = {}) {
       for (const dir of profileDirs) cleanupProfile(dir);
       return {};
     });
+    try {
+      if (
+        JSON.stringify(sourceIdentity()) !== JSON.stringify(startingIdentity) ||
+        sha256(fs.readFileSync(e2eBinaryPath())) !== binarySha256
+      ) {
+        failure =
+          failure || "Source identity or E2E binary changed during the suite.";
+      }
+    } catch (error) {
+      failure =
+        failure ||
+        `Could not verify source identity or E2E binary: ${error.message}`;
+    }
     const evidence = writeEvidence(
       {
         app: "CONV2",
@@ -465,16 +489,7 @@ async function runE2e(timing, options = {}) {
           ? { selectedGroups, selectedOwners: runPlan.enabledOwners }
           : {}),
         expectedScenarios,
-        version: packageJson.version,
-        commit: gitCommit(),
-        sourceTree: gitSourceTree(),
-        ...worktree,
-        packageLockSha256: sha256(
-          fs.readFileSync(path.join(REPO_ROOT, "package-lock.json")),
-        ),
-        cargoLockSha256: sha256(
-          fs.readFileSync(path.join(REPO_ROOT, "src-tauri", "Cargo.lock")),
-        ),
+        ...startingIdentity,
         platform: process.platform,
         arch: process.arch,
         node: process.version,

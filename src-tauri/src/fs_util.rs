@@ -11,7 +11,7 @@
 //   renames it over the target, so readers never observe a half-written file.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const CHUNK: usize = 8192;
 
@@ -239,32 +239,22 @@ pub fn sha256_range(path: &Path, offset: u64, length: u64) -> std::io::Result<St
 /// before the rename so a crash or full disk cannot leave truncated state.
 pub fn atomic_write(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let mut staged = path.as_os_str().to_owned();
-    staged.push(".tmp");
-    let staged = PathBuf::from(staged);
-    if let Some(parent) = staged.parent() {
-        std::fs::create_dir_all(parent)?;
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(contents)?;
+    file.as_file().sync_all()?;
+    let staged = file.into_temp_path();
+    rename_replacing(&staged, path)?;
+    // The rename already replaced the file; some filesystems (CIFS, 9p,
+    // FUSE) reject directory fsync, so that must not fail the write.
+    if let Err(error) = sync_parent_directory(path) {
+        crate::logging::warn(&format!(
+            "Directory sync failed after writing {}: {error}",
+            path.display()
+        ));
     }
-    let result = (|| {
-        let mut file = std::fs::File::create(&staged)?;
-        file.write_all(contents)?;
-        file.sync_all()?;
-        drop(file);
-        rename_replacing(&staged, path)?;
-        // The rename already replaced the file; some filesystems (CIFS, 9p,
-        // FUSE) reject directory fsync, so that must not fail the write.
-        if let Err(error) = sync_parent_directory(path) {
-            crate::logging::warn(&format!(
-                "Directory sync failed after writing {}: {error}",
-                path.display()
-            ));
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&staged);
-    }
-    result
+    Ok(())
 }
 
 /// `rename` that replaces `to`. On Windows, antivirus and the indexer briefly
@@ -294,7 +284,7 @@ fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Flush the directory entry after the rename. Windows gets write-through
 /// from the rename flag instead.
-fn sync_parent_directory(path: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_parent_directory(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         if let Some(parent) = path.parent() {

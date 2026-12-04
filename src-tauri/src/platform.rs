@@ -57,6 +57,10 @@ pub fn distribution_channel() -> &'static str {
             _ => {}
         }
     }
+    #[cfg(target_os = "linux")]
+    if std::path::Path::new("/.flatpak-info").is_file() {
+        return "flatpak";
+    }
     #[cfg(windows)]
     if looks_like_msstore_install() {
         return "msstore";
@@ -122,6 +126,28 @@ pub async fn open_external(app: tauri::AppHandle, url: FalliblePayload<String>) 
     ipc::ok(())
 }
 
+#[cfg(windows)]
+static NETWORK_OUTPUTS: std::sync::Mutex<std::collections::VecDeque<std::path::PathBuf>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+#[cfg(windows)]
+fn network_path(path: &std::path::Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(path.components().next(), Some(Component::Prefix(prefix))
+        if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)))
+}
+
+#[cfg(windows)]
+pub fn remember_network_output(path: &std::path::Path) {
+    if network_path(path) {
+        let mut known = NETWORK_OUTPUTS.lock().unwrap_or_else(|p| p.into_inner());
+        if known.len() >= crate::conversion::MAX_QUEUE_ITEMS {
+            known.pop_front();
+        }
+        known.push_back(path.to_owned());
+    }
+}
+
 /// shell.showItemInFolder: reveals, never opens or executes.
 #[tauri::command(async)]
 pub fn reveal_path(app: tauri::AppHandle, file_path: FalliblePayload<String>) -> IpcResult<()> {
@@ -132,6 +158,18 @@ pub fn reveal_path(app: tauri::AppHandle, file_path: FalliblePayload<String>) ->
     let Some(path) = crate::validation::resolve_absolute(&value) else {
         return ipc::err(INVALID_PATH, "File path must be an absolute path.");
     };
+    #[cfg(windows)]
+    if network_path(&path)
+        && !NETWORK_OUTPUTS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&path)
+    {
+        return ipc::err(
+            INVALID_PATH,
+            "This network path is not a completed CONV2 output.",
+        );
+    }
     if !path.exists() {
         return ipc::ok(());
     }
@@ -148,10 +186,14 @@ pub fn reveal_path(app: tauri::AppHandle, file_path: FalliblePayload<String>) ->
     ipc::ok(())
 }
 
-fn path_string(path: tauri_plugin_dialog::FilePath) -> Option<String> {
+const UNSUPPORTED_NAME: &str =
+    "A selected path cannot be represented as Unicode. Rename it and try again.";
+
+fn path_string(path: tauri_plugin_dialog::FilePath) -> Result<String, &'static str> {
     path.into_path()
         .ok()
-        .map(|path| path.to_string_lossy().into_owned())
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .ok_or(UNSUPPORTED_NAME)
 }
 
 /// v1's select-output-directory: null when the dialog is cancelled.
@@ -162,15 +204,18 @@ pub async fn select_output_directory(app: tauri::AppHandle) -> IpcResult<Option<
         if let Some(window) = crate::app_state::main_window() {
             dialog = dialog.set_parent(&window);
         }
-        dialog.blocking_pick_folder().and_then(path_string)
+        dialog.blocking_pick_folder().map(path_string).transpose()
     })
     .await
-    .unwrap_or(None);
-    ipc::ok(picked)
+    .unwrap_or(Err("File picker failed"));
+    match picked {
+        Ok(value) => ipc::ok(value),
+        Err(reason) => ipc::err(INVALID_PATH, reason),
+    }
 }
 
 /// Blocking multi-select video picker: v1's dialog filters. Empty on cancel.
-pub fn pick_video_files(app: &tauri::AppHandle) -> Vec<String> {
+pub fn pick_video_files(app: &tauri::AppHandle) -> Result<Vec<String>, &'static str> {
     let video = filter_extensions(VIDEO_EXTENSIONS);
     let video: Vec<&str> = video.iter().map(String::as_str).collect();
     let mut dialog = app
@@ -183,16 +228,21 @@ pub fn pick_video_files(app: &tauri::AppHandle) -> Vec<String> {
     }
     dialog
         .blocking_pick_files()
-        .map(|files| files.into_iter().filter_map(path_string).collect())
         .unwrap_or_default()
+        .into_iter()
+        .map(path_string)
+        .collect()
 }
 
 #[tauri::command]
 pub async fn select_input_files(app: tauri::AppHandle) -> IpcResult<Vec<String>> {
     let picked = tauri::async_runtime::spawn_blocking(move || pick_video_files(&app))
         .await
-        .unwrap_or_default();
-    ipc::ok(picked)
+        .unwrap_or(Err("File picker failed"));
+    match picked {
+        Ok(paths) => ipc::ok(paths),
+        Err(reason) => ipc::err(INVALID_PATH, reason),
+    }
 }
 
 #[cfg(test)]

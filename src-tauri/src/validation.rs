@@ -7,29 +7,18 @@ use url::Url;
 
 const MAX_URL_LENGTH: usize = 2048;
 
-/// v1's path.resolve over an absolute path: collapse `.` and `..` lexically.
+/// Preserve native filesystem resolution, including symlink ancestors.
 /// Windows device namespaces are refused before any filesystem access; drive
 /// and standard UNC paths are allowed (v1 accepted network shares).
 pub fn resolve_absolute(value: &str) -> Option<PathBuf> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
+    if value.is_empty() {
         return None;
     }
-    let path = Path::new(trimmed);
+    let path = Path::new(value);
     if !path.is_absolute() || is_device_namespace(path) {
         return None;
     }
-    let mut resolved = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            other => resolved.push(other.as_os_str()),
-        }
-    }
-    Some(resolved)
+    Some(path.to_path_buf())
 }
 
 /// Only drive (`C:\...`, `\\?\C:\...`) and UNC (`\\host\share\...`,
@@ -74,12 +63,6 @@ pub fn validate_output_directory(value: &str) -> Result<String, IpcError> {
         ));
     }
     Ok(resolved.to_string_lossy().into_owned())
-}
-
-/// Also used for an untrusted output directory in a queue request, where a
-/// bad path falls back to the input's folder instead of rejecting the batch.
-pub fn existing_directory(value: &str) -> Option<String> {
-    validate_output_directory(value).ok()
 }
 
 pub fn existing_file(value: &str) -> Option<String> {

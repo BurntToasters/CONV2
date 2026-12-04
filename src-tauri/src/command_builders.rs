@@ -189,14 +189,14 @@ pub static PRESETS: &[Preset] = &[
     preset!(AV1_BALANCED, "AV1 - Balanced", "Good balance between quality and file size", "av1", "mp4", gpu: Av1, tier: Av1(Av1Tier::Balanced)),
     preset!(AV1_QUALITY, "AV1 - Quality", "High quality AV1 encoding", "av1", "mp4", gpu: Av1, tier: Av1(Av1Tier::Quality)),
     preset!(AV1_BEST_QUALITY, "AV1 - Best Quality", "Maximum quality, 10-bit, with strong compression", "av1", "mp4", gpu: Av1, tier: Av1(Av1Tier::BestQuality)),
-    preset!(AV1_BEST_COMPRESSION, "AV1 - Best Compression", "Smallest file size with comparable quality", "av1", "mp4", gpu: Av1, tier: Av1(Av1Tier::BestCompression)),
+    preset!(AV1_BEST_COMPRESSION, "AV1 - Best Compression", "Prioritizes file size with a slower encode", "av1", "mp4", gpu: Av1, tier: Av1(Av1Tier::BestCompression)),
     preset!(AV1_COMPRESSION, "AV1 - Small File", "Smaller file size, faster encoding", "av1", "mp4", gpu: Av1, tier: Av1(Av1Tier::Compression)),
     preset!(H264_FAST, "H.264 - Fast", "Quick encoding, universal compatibility", "h264", "mp4", gpu: H264, tier: H264(H264Tier::Fast)),
     preset!(H264_QUALITY, "H.264 - Quality", "Better quality H.264 encoding", "h264", "mp4", gpu: H264, tier: H264(H264Tier::Quality)),
     preset!(H265_BALANCED, "H.265/HEVC - Balanced", "Good compression with wide device support", "h265", "mp4", gpu: H265, tier: H265(H265Tier::Balanced)),
     preset!(H265_QUALITY, "H.265/HEVC - Quality", "High quality HEVC encoding", "h265", "mp4", gpu: H265, tier: H265(H265Tier::Quality)),
     preset!(H265_BEST_QUALITY, "H.265/HEVC - Best Quality", "Maximum quality with best compression", "h265", "mp4", gpu: H265, tier: H265(H265Tier::BestQuality)),
-    preset!(H265_BEST_COMPRESSION, "H.265/HEVC - Best Compression", "Smallest file size, some quality sacrificed", "h265", "mp4", gpu: H265, tier: H265(H265Tier::BestCompression)),
+    preset!(H265_BEST_COMPRESSION, "H.265/HEVC - Best Compression", "Prioritizes file size over fine detail", "h265", "mp4", gpu: H265, tier: H265(H265Tier::BestCompression)),
     preset!(AVI_BEST_QUALITY, "AVI - Best Quality", "AVI container with H.264 best quality encoding", "avi", "avi", gpu: H264, tier: Avi(AviTier::BestQuality)),
     preset!(AVI_BEST_COMPRESSION, "AVI - Best Compression", "AVI container with H.264 best compression", "avi", "avi", gpu: H264, tier: Avi(AviTier::BestCompression)),
     preset!(AVI_BALANCED, "AVI - Balanced", "AVI container with H.264 balanced encoding", "avi", "avi", gpu: H264, tier: Avi(AviTier::Balanced)),
@@ -227,7 +227,7 @@ pub static PRESETS: &[Preset] = &[
     preset!(
         GIF_BEST_COMPRESSION,
         "GIF - Best Compression",
-        "Smallest GIF size with comparable quality",
+        "Trades frame rate and color detail for smaller GIFs",
         "gif",
         "gif",
         tier: Gif(GifTier::BestCompression)
@@ -259,7 +259,7 @@ pub static PRESETS: &[Preset] = &[
     preset!(
         WEBP_BEST_COMPRESSION,
         "WebP - Best Compression",
-        "Smallest animated WebP size with comparable quality",
+        "Uses slower WebP compression and reduced frame rate",
         "webp",
         "webp",
         tier: Webp(WebpTier::BestCompression)
@@ -400,29 +400,34 @@ fn effort_from_cpu_preset(preset: u32) -> EncodeEffort {
 
 const GPU_QP_MAX: u32 = 51;
 
-/// Maps a 0..51 QP onto the 1..100 quality scale used by VideoToolbox and MF.
-fn qp_to_percent_quality(qp: u32) -> u32 {
-    (1.0 - f64::from(qp) / f64::from(GPU_QP_MAX))
+/// Maps codec QP onto the 1..100 quality scale used by VideoToolbox and MF.
+fn qp_to_percent_quality(qp: u32, qp_max: u32) -> u32 {
+    (1.0 - f64::from(qp) / f64::from(qp_max))
         .mul_add(100.0, 0.0)
         .round()
         .clamp(1.0, 100.0) as u32
 }
 
-fn quality_args(
+pub(crate) fn quality_args(
     gpu: GpuVendor,
     quality: u32,
     codec: GpuCodec,
     effort: EncodeEffort,
     platform: &str,
 ) -> Vec<String> {
-    let qp = quality.min(GPU_QP_MAX);
+    let qp_max = if codec == GpuCodec::Av1 {
+        63
+    } else {
+        GPU_QP_MAX
+    };
+    let qp = quality.min(qp_max);
     let hw_quality = qp.to_string();
     let mut args: Vec<String> = Vec::new();
     match resolve_encode_vendor(codec, gpu, platform) {
         EncodeVendor::Vaapi => {
             let clamped = qp.max(1);
             let global_quality = if codec == GpuCodec::Av1 {
-                (clamped * 4).clamp(1, 255)
+                (clamped * 255 + 31) / 63
             } else {
                 clamped
             };
@@ -458,11 +463,16 @@ fn quality_args(
             );
             if codec != GpuCodec::Av1 {
                 args.extend(
-                    ["-tune", "hq", "-spatial_aq", "1", "-temporal_aq", "1"].map(str::to_string),
+                    ["-tune", "hq", "-spatial-aq", "1", "-temporal-aq", "1"].map(str::to_string),
                 );
             }
         }
         EncodeVendor::Vendor(GpuVendor::Amd) => {
+            let hw_quality = if codec == GpuCodec::Av1 {
+                ((qp * 255 + 31) / 63).to_string()
+            } else {
+                hw_quality
+            };
             let amf = match effort {
                 EncodeEffort::Max | EncodeEffort::High => "quality",
                 EncodeEffort::Balanced => "balanced",
@@ -490,7 +500,7 @@ fn quality_args(
                 EncodeEffort::Fast => ("faster", 0),
             };
             args.extend(["-global_quality", &hw_quality, "-preset", preset].map(str::to_string));
-            if codec != GpuCodec::Av1 && lookahead > 0 {
+            if codec == GpuCodec::H264 && lookahead > 0 {
                 args.extend(
                     [
                         "-look_ahead",
@@ -508,9 +518,9 @@ fn quality_args(
             args.extend(
                 [
                     "-q:v",
-                    &qp_to_percent_quality(qp).to_string(),
+                    &qp_to_percent_quality(qp, qp_max).to_string(),
                     "-allow_sw",
-                    "1",
+                    "0",
                     "-realtime",
                     "0",
                 ]
@@ -528,7 +538,7 @@ fn quality_args(
                     "-rate_control",
                     "quality",
                     "-quality",
-                    &qp_to_percent_quality(qp).to_string(),
+                    &qp_to_percent_quality(qp, qp_max).to_string(),
                 ]
                 .map(str::to_string),
             );
@@ -653,9 +663,52 @@ fn bitrate_kbps(value: u32) -> String {
     format!("{value}k")
 }
 
+pub(crate) fn tier_quality_args(
+    gpu: GpuVendor,
+    tier: Option<PresetTier>,
+    context: PresetContext<'_>,
+) -> Vec<String> {
+    let (codec, quality, effort) = match tier {
+        Some(PresetTier::Av1(tier)) => {
+            let settings = av1_tier(tier, context);
+            (
+                GpuCodec::Av1,
+                settings.quality,
+                effort_from_cpu_preset(settings.cpu_preset),
+            )
+        }
+        Some(PresetTier::H264(tier)) => {
+            let settings = h264_tier(tier, context);
+            (
+                GpuCodec::H264,
+                settings.quality,
+                effort_from_preset(settings.preset),
+            )
+        }
+        Some(PresetTier::H265(tier)) => {
+            let settings = h265_tier(tier, context);
+            (
+                GpuCodec::H265,
+                settings.quality,
+                effort_from_preset(settings.preset),
+            )
+        }
+        Some(PresetTier::Avi(tier)) => {
+            let settings = avi_tier(tier, context);
+            (
+                avi_gpu_codec(settings.codec),
+                settings.quality,
+                effort_from_preset(settings.preset),
+            )
+        }
+        _ => return Vec::new(),
+    };
+    quality_args(gpu, quality, codec, effort, context.platform)
+}
+
 fn animated_frame_filter(fps: u32, max_dimension: u32) -> String {
     format!(
-        "fps='if(gt(source_fps,0),min(source_fps,{fps}),{fps})',scale='min({max_dimension},iw)':'min({max_dimension},ih)':flags=bicubic:force_original_aspect_ratio=decrease"
+        "select='isnan(prev_selected_t)+gt(floor(t*{fps}+0.00001),floor(prev_selected_t*{fps}+0.00001))',scale='min({max_dimension},iw)':'min({max_dimension},ih)':flags=bicubic:force_original_aspect_ratio=decrease:reset_sar=1"
     )
 }
 
@@ -692,7 +745,7 @@ fn gif_args(input: &str, output: &str, tier: GifTier, context: PresetContext<'_>
     };
     let frames = animated_frame_filter(settings.fps, settings.max_dimension);
     let filter = format!(
-        "[0:v]{frames},split[v0][v1];[v0]palettegen=max_colors={}:stats_mode=full[palette];[v1][palette]paletteuse=dither={}{bscale}:diff_mode=rectangle[gifout]",
+        "[0:V:0]{frames},split[v0][v1];[v0]palettegen=max_colors={}:stats_mode=full[palette];[v1][palette]paletteuse=dither={}{bscale}:diff_mode=rectangle[gifout]",
         settings.max_colors,
         settings.dither.as_str()
     );
@@ -703,6 +756,8 @@ fn gif_args(input: &str, output: &str, tier: GifTier, context: PresetContext<'_>
         &filter,
         "-map",
         "[gifout]",
+        "-fps_mode",
+        "vfr",
         "-an",
         "-sn",
         "-dn",
@@ -712,6 +767,37 @@ fn gif_args(input: &str, output: &str, tier: GifTier, context: PresetContext<'_>
     ]
     .map(str::to_string)
     .to_vec()
+}
+
+/// Expand the internal GIF graph into two sequential, memory-bounded commands.
+pub fn gif_passes(args: &[String], palette: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let graph_index = args.iter().position(|arg| arg == "-filter_complex")?;
+    let graph = args.get(graph_index + 1)?;
+    let (frames, palette_graph) = graph.split_once(",split[v0][v1];[v0]")?;
+    let (generate, apply) = palette_graph.split_once("[palette];[v1][palette]")?;
+    let mut first = args[..graph_index].to_vec();
+    first.extend([
+        "-filter_complex".into(),
+        format!("{frames},{generate}[pal]"),
+        "-map".into(),
+        "[pal]".into(),
+        "-frames:v".into(),
+        "1".into(),
+        "-update".into(),
+        "1".into(),
+        palette.into(),
+    ]);
+    let mut second = args[..graph_index].to_vec();
+    second.extend([
+        "-protocol_whitelist".into(),
+        "file".into(),
+        "-i".into(),
+        palette.into(),
+        "-filter_complex".into(),
+        format!("{frames}[v];[v][1:v:0]{apply}"),
+    ]);
+    second.extend_from_slice(&args[graph_index + 2..]);
+    Some((first, second))
 }
 
 fn webp_args(input: &str, output: &str, tier: WebpTier, context: PresetContext<'_>) -> Vec<String> {
@@ -726,12 +812,20 @@ fn webp_args(input: &str, output: &str, tier: WebpTier, context: PresetContext<'
         input,
         "-vf",
         &animated_frame_filter(settings.fps, settings.max_dimension),
+        "-map",
+        "0:V:0",
+        "-fps_mode",
+        "vfr",
         "-c:v",
         "libwebp_anim",
         "-quality",
         &settings.quality.to_string(),
         "-compression_level",
-        "4",
+        if tier == WebpTier::BestCompression {
+            "6"
+        } else {
+            "4"
+        },
         "-loop",
         loop_arg,
         "-an",
@@ -762,7 +856,7 @@ fn av1_args(
         "-i",
         input,
         "-map",
-        "0:v:0",
+        "0:V:0",
         "-map",
         "0:a?",
         "-c:v",
@@ -770,16 +864,12 @@ fn av1_args(
     ]
     .map(str::to_string)
     .to_vec();
-    args.extend(quality_args(
-        gpu,
-        settings.quality,
-        GpuCodec::Av1,
-        effort_from_cpu_preset(settings.cpu_preset),
-        platform,
-    ));
+    args.extend(tier_quality_args(gpu, Some(PresetTier::Av1(tier)), context));
     if resolve_encode_vendor(GpuCodec::Av1, gpu, platform) == EncodeVendor::Cpu {
         args.extend(["-preset", &settings.cpu_preset.to_string()].map(str::to_string));
-        args.extend(["-svtav1-params", SVTAV1_ADVANCED_PARAMS].map(str::to_string));
+        if !matches!(tier, Av1Tier::BestCompression | Av1Tier::Compression) {
+            args.extend(["-svtav1-params", SVTAV1_ADVANCED_PARAMS].map(str::to_string));
+        }
         args.extend(["-pix_fmt", "yuv420p10le"].map(str::to_string));
     }
     args.extend(
@@ -789,7 +879,7 @@ fn av1_args(
             "-c:a",
             "libopus",
             "-b:a",
-            &bitrate_kbps(settings.audio_bitrate_kbps),
+            &bitrate_kbps(settings.audio_bitrate_kbps.min(256)),
         ]
         .map(str::to_string),
     );
@@ -797,6 +887,23 @@ fn av1_args(
         settings.audio_bitrate_kbps,
         context,
     ));
+    if settings.audio_bitrate_kbps > 256 {
+        if let Some(channels) = context
+            .source_streams
+            .and_then(|s| s.audio_channels.as_ref())
+        {
+            for (index, _) in channels
+                .iter()
+                .enumerate()
+                .filter(|(_, count)| **count == 2)
+            {
+                args.extend([
+                    format!("-b:a:{index}"),
+                    bitrate_kbps(settings.audio_bitrate_kbps),
+                ]);
+            }
+        }
+    }
     args.push(output.to_string());
     args
 }
@@ -814,7 +921,7 @@ fn h264_args(
         "-i",
         input,
         "-map",
-        "0:v:0",
+        "0:V:0",
         "-map",
         "0:a?",
         "-c:v",
@@ -822,12 +929,10 @@ fn h264_args(
     ]
     .map(str::to_string)
     .to_vec();
-    args.extend(quality_args(
+    args.extend(tier_quality_args(
         gpu,
-        settings.quality,
-        GpuCodec::H264,
-        effort_from_preset(settings.preset),
-        platform,
+        Some(PresetTier::H264(tier)),
+        context,
     ));
     if resolve_encode_vendor(GpuCodec::H264, gpu, platform) == EncodeVendor::Cpu {
         args.extend(["-preset", settings.preset.as_str()].map(str::to_string));
@@ -863,7 +968,7 @@ fn h265_args(
         "-i",
         input,
         "-map",
-        "0:v:0",
+        "0:V:0",
         "-map",
         "0:a?",
         "-c:v",
@@ -871,12 +976,10 @@ fn h265_args(
     ]
     .map(str::to_string)
     .to_vec();
-    args.extend(quality_args(
+    args.extend(tier_quality_args(
         gpu,
-        settings.quality,
-        GpuCodec::H265,
-        effort_from_preset(settings.preset),
-        platform,
+        Some(PresetTier::H265(tier)),
+        context,
     ));
     if resolve_encode_vendor(GpuCodec::H265, gpu, platform) == EncodeVendor::Cpu {
         args.extend(["-preset", settings.preset.as_str()].map(str::to_string));
@@ -923,7 +1026,7 @@ fn avi_args(
         "-i",
         input,
         "-map",
-        "0:v:0",
+        "0:V:0",
         "-map",
         "0:a?",
         "-c:v",
@@ -931,13 +1034,7 @@ fn avi_args(
     ]
     .map(str::to_string)
     .to_vec();
-    args.extend(quality_args(
-        gpu,
-        settings.quality,
-        codec,
-        effort_from_preset(settings.preset),
-        platform,
-    ));
+    args.extend(tier_quality_args(gpu, Some(PresetTier::Avi(tier)), context));
     if resolve_encode_vendor(codec, gpu, platform) == EncodeVendor::Cpu {
         args.extend(["-preset", settings.preset.as_str()].map(str::to_string));
         if codec == GpuCodec::H264 {
@@ -948,10 +1045,14 @@ fn avi_args(
     }
     args.extend(
         [
+            "-af",
+            "aformat=sample_rates=32000|44100|48000",
             "-c:a",
             "libmp3lame",
             "-b:a",
-            &bitrate_kbps(settings.audio_bitrate_kbps),
+            &bitrate_kbps(crate::settings::mp3_bitrate_kbps(
+                settings.audio_bitrate_kbps,
+            )),
         ]
         .map(str::to_string),
     );
@@ -1019,7 +1120,7 @@ fn remux_args(
         .filter(|(_, codec)| is_text_subtitle_codec(Some(codec)))
         .map(|(index, _)| index)
         .collect();
-    let mut args: Vec<String> = ["-i", input, "-map", "0:v:0?", "-map", "0:a?"]
+    let mut args: Vec<String> = ["-i", input, "-map", "0:V:0?", "-map", "0:a?"]
         .map(str::to_string)
         .to_vec();
     for index in &text_indices {

@@ -143,7 +143,7 @@ test("CI gate aggregates every independent proof check", () => {
   }
 });
 
-test("CI avoids duplicate PR branch runs and duplicate Ubuntu checks", () => {
+test("CI limits push runs to release and migration branches and avoids duplicate Ubuntu checks", () => {
   const workflow = require("node:fs").readFileSync(
     require("node:path").join(
       __dirname,
@@ -156,7 +156,7 @@ test("CI avoids duplicate PR branch runs and duplicate Ubuntu checks", () => {
   );
   assert.match(
     workflow,
-    /^on:\r?\n  push:\r?\n    branches: \[main, beta\]\r?\n  pull_request:\r?\n    branches: \[main, beta\]$/m,
+    /^on:\r?\n  push:\r?\n    branches: \[main, beta, "next-\*"\]\r?\n  pull_request:\r?\n    branches: \[main, beta, "next-\*"\]$/m,
   );
 
   const qualityJob = workflow.match(

@@ -403,14 +403,19 @@ test("the two beta-2 unreviewed dev advisories no longer resolve to affected loc
   const lock = JSON.parse(
     fs.readFileSync(path.join(root, "package-lock.json"), "utf8"),
   );
-  const basicFtp = lock.packages["node_modules/basic-ftp"];
-  const braces = lock.packages["node_modules/braces"];
-  assert.ok(basicFtp, "basic-ftp must remain in the reviewed test-tool graph");
-  assert.ok(braces, "braces must remain in the reviewed test-tool graph");
-  assert.equal(basicFtp.dev, true);
-  assert.equal(braces.dev, true);
-  assert.equal(basicFtp.version, "6.2.1");
-  assert.equal(braces.version, "3.0.3");
+  for (const [location, pkg] of Object.entries(lock.packages)) {
+    if (location.endsWith("/basic-ftp")) {
+      assert.equal(pkg.dev, true);
+      assert.ok(
+        pkg.version.startsWith("6.2.") &&
+          Number(pkg.version.split(".")[2]) >= 4,
+      );
+    }
+    if (location.endsWith("/braces")) {
+      assert.equal(pkg.dev, true);
+      assert.equal(pkg.version, "3.0.3");
+    }
+  }
   const audit = fs.readFileSync(
     path.join(root, "scripts", "npm-dev-audit.cjs"),
     "utf8",

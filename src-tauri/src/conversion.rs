@@ -418,6 +418,16 @@ fn run_queue(run: u64, request: QueueRequest) -> QueueSnapshot {
         .collect();
 
     let settings = settings::current();
+    let originals: Vec<_> = request
+        .input_paths
+        .iter()
+        .map(|path| {
+            settings
+                .move_original_to_trash_on_success
+                .then(|| FileIdentity::capture(Path::new(path)))
+                .flatten()
+        })
+        .collect();
     let codec =
         command_builders::preset_gpu_codec(request.preset, &settings.advanced_format_settings);
     let show_debug = request
@@ -460,6 +470,8 @@ fn run_queue(run: u64, request: QueueRequest) -> QueueSnapshot {
         }
 
         let options = ConvertOptions {
+            settings: &settings,
+            original: originals[index].as_ref(),
             suppress_gpu_error_event: true,
             remove_spaces,
             output_directory: request.output_directory.clone(),
@@ -467,7 +479,7 @@ fn run_queue(run: u64, request: QueueRequest) -> QueueSnapshot {
             swept: Arc::clone(&swept),
         };
         let mut outcome = convert_one(run, request.preset, &items[index].input_path, gpu, &options);
-        let mut used_cpu_fallback = false;
+        let mut used_cpu_fallback = gpu == GpuVendor::Cpu && request.gpu != GpuVendor::Cpu;
         if !is_cancelled(run)
             && ffmpeg_failure::should_retry_with_cpu(
                 outcome.success,
@@ -536,7 +548,9 @@ fn run_queue(run: u64, request: QueueRequest) -> QueueSnapshot {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
-struct ConvertOptions {
+struct ConvertOptions<'a> {
+    settings: &'a AppSettings,
+    original: Option<&'a FileIdentity>,
     suppress_gpu_error_event: bool,
     remove_spaces: bool,
     output_directory: Option<String>,
@@ -545,7 +559,7 @@ struct ConvertOptions {
     swept: Arc<Mutex<HashSet<PathBuf>>>,
 }
 
-impl ConvertOptions {
+impl ConvertOptions<'_> {
     fn sweep_once(&self, dir: &Path) {
         let first = self
             .swept
@@ -563,6 +577,7 @@ struct OutputTarget {
     dir: PathBuf,
     base: String,
     extension: &'static str,
+    output_identity: Option<std::cell::OnceCell<FileIdentity>>,
 }
 
 #[derive(Clone, Copy)]
@@ -651,12 +666,12 @@ fn convert_one(
     preset: &'static Preset,
     input_path: &str,
     gpu_override: GpuVendor,
-    options: &ConvertOptions,
+    options: &ConvertOptions<'_>,
 ) -> Outcome {
     let Some(input) = validation::existing_file(input_path) else {
         return Outcome::failed("Invalid input file path");
     };
-    let settings = settings::current();
+    let settings = options.settings;
     let platform = crate::types_ffmpeg::node_platform();
     let arch = crate::types_ffmpeg::node_arch();
     let requested_gpu = gpu_override;
@@ -671,40 +686,57 @@ fn convert_one(
         return cancelled_outcome();
     }
     if let Some(codec) = codec {
-        if effective_gpu != GpuVendor::Cpu {
-            let support = gpu::check_encoder_support(effective_gpu, codec, &CANCELLED);
-            if is_cancelled(run) {
-                return cancelled_outcome();
+        let quality_args = command_builders::tier_quality_args(
+            effective_gpu,
+            preset.tier,
+            PresetContext {
+                advanced_format_settings: Some(&settings.advanced_format_settings),
+                source_streams: None,
+                platform,
+            },
+        );
+        let support = gpu::check_encoder_support(effective_gpu, codec, quality_args, &CANCELLED);
+        if is_cancelled(run) {
+            return cancelled_outcome();
+        }
+        if !support.available {
+            if effective_gpu == GpuVendor::Cpu {
+                return Outcome::failed(format!(
+                    "The active FFmpeg build lacks the required software encoder {}.",
+                    support.encoder
+                ));
             }
-            if !support.available {
-                if let Some(error) = support.error {
-                    if !options.suppress_gpu_error_event {
-                        app_state::emit("gpu-encoder-error", error.clone());
-                    }
-                    return Outcome {
-                        success: false,
-                        output_path: String::new(),
-                        error: Some(error.message),
-                        error_detail: None,
-                        retry_with_cpu_suggested: error.can_retry_with_cpu,
-                    };
+            if let Some(error) = support.error {
+                if !options.suppress_gpu_error_event {
+                    app_state::emit("gpu-encoder-error", error.clone());
                 }
+                return Outcome {
+                    success: false,
+                    output_path: String::new(),
+                    error: Some(error.message),
+                    error_detail: None,
+                    retry_with_cpu_suggested: error.can_retry_with_cpu,
+                };
             }
         }
     }
 
-    let output_dir = options
+    let selected = options
         .output_directory
         .as_deref()
-        .and_then(validation::existing_directory)
-        .or_else(|| validation::existing_directory(&settings.output_directory))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            Path::new(&input)
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from("."))
-        });
+        .filter(|v| !v.is_empty())
+        .unwrap_or(&settings.output_directory);
+    let output_dir = if selected.is_empty() {
+        Path::new(&input)
+            .parent()
+            .unwrap_or(Path::new("."))
+            .to_path_buf()
+    } else {
+        match validation::validate_output_directory(selected) {
+            Ok(dir) => PathBuf::from(dir),
+            Err(_) => return Outcome::failed("Selected output directory is unavailable."),
+        }
+    };
 
     let input_basename = Path::new(&input)
         .file_stem()
@@ -730,6 +762,9 @@ fn convert_one(
         dir: output_dir,
         base: output_base_name,
         extension: preset.extension,
+        output_identity: settings
+            .move_original_to_trash_on_success
+            .then(Default::default),
     };
     // Argv placeholder only: the spawn swaps it for the staged path.
     let output_path = target.dir.join(ffmpeg_args::output_file_name(
@@ -761,11 +796,18 @@ fn convert_one(
                 "Could not read input media for remux. The file may be unreadable or corrupt.",
             );
         };
-        if let Some(reason) = ffmpeg_args::get_remux_incompatibility_reason(
-            Some(&info.codec),
-            preset.extension,
-            info.audio_codec.as_deref(),
-        ) {
+        let preflight = |audio| {
+            ffmpeg_args::get_remux_incompatibility_reason(
+                Some(&info.codec),
+                preset.extension,
+                audio,
+            )
+        };
+        if let Some(reason) = preflight(None).or_else(|| {
+            info.mapped_audio_codecs
+                .iter()
+                .find_map(|audio| preflight(Some(audio.as_str())))
+        }) {
             return Outcome::failed(reason);
         }
     }
@@ -880,7 +922,7 @@ fn convert_one(
             reporter.log("HDR source: tone-mapping to SDR (BT.709) for an 8-bit output.\n");
         }
         if let Some(warning) = pipeline.warning {
-            reporter.log(&format!("Warning: {warning}\n"));
+            return Outcome::failed(warning);
         }
         let output_args = if matches!(preset.category, "gif" | "webp") {
             Vec::new()
@@ -890,6 +932,29 @@ fn convert_one(
         preset_args = ffmpeg_args::splice_output_args(&preset_args, &output_args);
     }
 
+    if needs_video_plan {
+        if let Some(info) = &video_info {
+            let odd = info.width % 2 == 1 || info.height % 2 == 1;
+            if odd && codec.is_some() {
+                active_decode_args.clear();
+                preset_args = video_pipeline::apply_video_filter(
+                    &preset_args,
+                    "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                );
+            }
+            if info.interlaced {
+                active_decode_args.clear();
+                preset_args = video_pipeline::apply_video_filter(
+                    &preset_args,
+                    "bwdif=mode=send_frame:parity=auto:deint=all",
+                );
+            }
+        }
+    }
+
+    if settings.move_original_to_trash_on_success {
+        preset_args.insert(0, "-xerror".into());
+    }
     let mut outcome = run_attempts(
         run,
         &preset_args,
@@ -920,7 +985,25 @@ fn convert_one(
     }
 
     if outcome.success {
-        maybe_trash_original(&input, &outcome.output_path, &settings, &reporter, run);
+        if settings.move_original_to_trash_on_success {
+            let result = maybe_trash_original(
+                &input,
+                &outcome.output_path,
+                total_duration,
+                options.original,
+                target
+                    .output_identity
+                    .as_ref()
+                    .and_then(std::cell::OnceCell::get),
+                run,
+                &reporter,
+            );
+            if let Err(reason) = result {
+                reporter.log_always(&format!("Original retained: {reason}\n"));
+            }
+        }
+        #[cfg(windows)]
+        crate::platform::remember_network_output(Path::new(&outcome.output_path));
         os_integration::register_recent_output(&outcome.output_path);
     }
     if let Some(error) = outcome.error.as_mut() {
@@ -932,36 +1015,122 @@ fn convert_one(
     outcome
 }
 
+struct FileIdentity {
+    handle: same_file::Handle,
+    size: u64,
+    modified: std::time::SystemTime,
+}
+
+impl FileIdentity {
+    fn capture(path: &Path) -> Option<Self> {
+        if !std::fs::symlink_metadata(path).ok()?.is_file() {
+            return None;
+        }
+        let handle = same_file::Handle::from_path(path).ok()?;
+        let meta = handle.as_file().metadata().ok()?;
+        Some(Self {
+            handle,
+            size: meta.len(),
+            modified: meta.modified().ok()?,
+        })
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        Self::capture(path).is_some_and(|other| {
+            self.handle == other.handle
+                && self.size == other.size
+                && self.modified == other.modified
+        })
+    }
+}
+
 fn maybe_trash_original(
     input: &str,
-    output_path: &str,
-    settings: &AppSettings,
-    reporter: &Reporter,
+    output: &str,
+    duration: f64,
+    original: Option<&FileIdentity>,
+    published: Option<&FileIdentity>,
     run: u64,
-) {
-    if !settings.move_original_to_trash_on_success {
-        return;
+    reporter: &Reporter,
+) -> Result<(), String> {
+    let input = Path::new(input);
+    let original = original.ok_or("input identity unavailable")?;
+    if !original.matches(input) {
+        return Err("input changed during conversion".into());
+    }
+    let published = published.ok_or("output identity unavailable")?;
+    if !published.matches(Path::new(output)) {
+        return Err("published output changed".into());
+    }
+    let probe = media_info::probe_for_conversion(output, &|| is_cancelled(run))
+        .map_err(|_| "could not verify the completed output")?;
+    if duration <= 0.0
+        || !duration.is_finite()
+        || !probe.duration.is_finite()
+        || probe.duration <= 0.0
+        || (probe.duration - duration).abs() > (duration * 0.01).clamp(0.05, 0.25)
+    {
+        return Err("output duration could not be matched to the input".into());
     }
     if is_cancelled(run) {
-        return;
+        return Err("queue cancelled".into());
     }
-    let ready = !output_path.is_empty()
-        && std::fs::metadata(output_path)
-            .map(|meta| meta.is_file() && meta.len() > 0)
-            .unwrap_or(false);
-    if !ready {
-        reporter.log_always("Skipped trashing original: output file missing or empty.\n");
-        return;
+    let tools = ffmpeg_status::effective_tools().ok_or("FFmpeg unavailable for verification")?;
+    let verify = [
+        "-nostdin",
+        "-v",
+        "error",
+        "-xerror",
+        "-progress",
+        "pipe:1",
+        "-i",
+        output,
+        "-map",
+        "0:v?",
+        "-map",
+        "0:a?",
+        "-f",
+        "null",
+        "-",
+    ]
+    .map(str::to_owned);
+    run_media_child(
+        run,
+        &tools.ffmpeg,
+        &verify,
+        duration,
+        reporter,
+        (100.0, 0.0),
+    )
+    .map_err(|_| "could not decode the entire published output")?;
+    if !published.matches(Path::new(output)) || !original.matches(input) || is_cancelled(run) {
+        return Err("file changed or queue cancelled during verification".into());
     }
-    match trash::delete(input) {
-        Ok(()) => reporter.log(&format!("Moved original file to trash: {input}\n")),
-        Err(error) => {
-            let message = error.to_string();
-            reporter.log_always(&format!(
-                "Failed to move original file to trash: {message}\n"
-            ));
+    let dir = staging::private_directory(
+        input.parent().ok_or("missing input directory")?,
+        "conv2-original-",
+    )
+    .map_err(|e| e.to_string())?;
+    let path = dir
+        .path()
+        .join(input.file_name().ok_or("missing input name")?);
+    std::fs::rename(input, &path).map_err(|e| e.to_string())?;
+    // Retain the directory on every failure after moving the file.
+    let recovery = dir.keep();
+    let result = if original.matches(&path) && !is_cancelled(run) {
+        trash::delete(&path).map_err(|e| e.to_string())
+    } else {
+        Err("input changed or queue cancelled".into())
+    };
+    if let Err(reason) = result {
+        if staging::install_no_replace(&path, input).is_err() {
+            return Err(format!("{reason}. File preserved at {}", path.display()));
         }
+        let _ = std::fs::remove_dir(recovery);
+        return Err(reason);
     }
+    let _ = std::fs::remove_dir(recovery);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1001,7 +1170,6 @@ fn run_attempts(
         args.extend(preset_args.iter().cloned());
         args
     };
-    reporter.log(&format!("Running command: ffmpeg {}\n", args.join(" ")));
     let mut attempt = run_ffmpeg(run, &args, target, total_duration, reporter);
     if let Some(outcome) = settle(&attempt) {
         return outcome;
@@ -1080,8 +1248,7 @@ impl ProgressGate {
         }
     }
 
-    fn offer(&mut self, progress: ConversionProgress) -> Option<ConversionProgress> {
-        let now = Instant::now();
+    fn offer(&mut self, progress: ConversionProgress, now: Instant) -> Option<ConversionProgress> {
         let due = self
             .last_emit
             .map(|last| now.duration_since(last) >= PROGRESS_INTERVAL)
@@ -1096,14 +1263,14 @@ impl ProgressGate {
         None
     }
 
-    fn due(&mut self) -> Option<ConversionProgress> {
+    fn due(&mut self, now: Instant) -> Option<ConversionProgress> {
         let pending = self.pending.as_ref()?;
         let last = self.last_emit?;
-        if last.elapsed() < PROGRESS_INTERVAL && pending.percent < 100.0 {
+        if now.duration_since(last) < PROGRESS_INTERVAL && pending.percent < 100.0 {
             return None;
         }
         let progress = self.pending.take();
-        self.last_emit = Some(Instant::now());
+        self.last_emit = Some(now);
         progress
     }
 
@@ -1113,6 +1280,7 @@ impl ProgressGate {
 }
 
 struct AttemptShared {
+    phase: (f64, f64),
     total_duration: f64,
     reporter: Reporter,
     stderr: Mutex<String>,
@@ -1122,8 +1290,9 @@ struct AttemptShared {
 }
 
 impl AttemptShared {
-    fn new(total_duration: f64, reporter: Reporter) -> Self {
+    fn new(total_duration: f64, reporter: Reporter, phase: (f64, f64)) -> Self {
         Self {
+            phase,
             total_duration,
             reporter,
             stderr: Mutex::new(String::new()),
@@ -1145,12 +1314,13 @@ impl AttemptShared {
             .unwrap_or_default()
     }
 
-    fn offer(&self, progress: ConversionProgress) {
+    fn offer(&self, mut progress: ConversionProgress) {
+        progress.percent = self.phase.0 + self.phase.1 * progress.percent;
         let emit = self
             .gate
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .offer(progress);
+            .offer(progress, Instant::now());
         if let Some(progress) = emit {
             self.reporter.progress(progress);
         }
@@ -1161,7 +1331,7 @@ impl AttemptShared {
             .gate
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .due();
+            .due(Instant::now());
         if let Some(progress) = emit {
             self.reporter.progress(progress);
         }
@@ -1192,8 +1362,35 @@ impl AttemptShared {
     }
 }
 
+#[derive(Default)]
+struct ProgressLines {
+    pending: Vec<u8>,
+    oversized: bool,
+}
+
+impl ProgressLines {
+    fn feed(&mut self, bytes: &[u8], mut line: impl FnMut(&str)) {
+        for &byte in bytes {
+            if matches!(byte, b'\r' | b'\n') {
+                if !self.oversized && !self.pending.is_empty() {
+                    if let Ok(text) = std::str::from_utf8(&self.pending) {
+                        line(text);
+                    }
+                }
+                self.pending.clear();
+                self.oversized = false;
+            } else if self.pending.len() < 8192 {
+                self.pending.push(byte);
+            } else {
+                self.oversized = true;
+            }
+        }
+    }
+}
+
 fn pump_stdout(mut stream: std::process::ChildStdout, shared: Arc<AttemptShared>) {
     let mut chunk = [0u8; 16384];
+    let mut lines = ProgressLines::default();
     loop {
         match stream.read(&mut chunk) {
             Ok(0) | Err(_) => break,
@@ -1201,7 +1398,7 @@ fn pump_stdout(mut stream: std::process::ChildStdout, shared: Arc<AttemptShared>
                 shared.touch();
                 let text = String::from_utf8_lossy(&chunk[..read]).into_owned();
                 shared.reporter.log(&text);
-                for line in text.lines() {
+                lines.feed(&chunk[..read], |line| {
                     if let Some((percent, seconds)) =
                         ffmpeg_progress::parse_out_time_ms(line, shared.total_duration)
                     {
@@ -1214,7 +1411,7 @@ fn pump_stdout(mut stream: std::process::ChildStdout, shared: Arc<AttemptShared>
                             speed: "N/A".to_string(),
                         });
                     }
-                }
+                });
             }
         }
     }
@@ -1222,6 +1419,7 @@ fn pump_stdout(mut stream: std::process::ChildStdout, shared: Arc<AttemptShared>
 
 fn pump_stderr(mut stream: std::process::ChildStderr, shared: Arc<AttemptShared>) {
     let mut chunk = [0u8; 16384];
+    let mut lines = ProgressLines::default();
     loop {
         match stream.read(&mut chunk) {
             Ok(0) | Err(_) => break,
@@ -1230,13 +1428,13 @@ fn pump_stderr(mut stream: std::process::ChildStderr, shared: Arc<AttemptShared>
                 let text = String::from_utf8_lossy(&chunk[..read]).into_owned();
                 shared.reporter.log(&text);
                 shared.append_stderr(&text);
-                for line in text.lines() {
+                lines.feed(&chunk[..read], |line| {
                     if let Some(progress) =
                         ffmpeg_progress::parse_progress(line, shared.total_duration)
                     {
                         shared.offer(progress);
                     }
-                }
+                });
             }
         }
     }
@@ -1297,12 +1495,107 @@ fn run_ffmpeg(
     let Some(staged_args) = replace_output_operand(args, stage.path()) else {
         return Attempt::failed("Internal error: preset has no output.".to_string());
     };
-    let mut command = process_util::command(&tools.ffmpeg, &staged_args, &[], true);
+    let phase = if target.extension == "gif" {
+        let Some(input) = staged_args.windows(2).find(|w| w[0] == "-i").map(|w| &w[1]) else {
+            return Attempt::failed("GIF input is missing.".into());
+        };
+        let identity = |path: &str| -> std::io::Result<_> {
+            let file = std::fs::File::open(path)?;
+            let meta = file.metadata()?;
+            Ok((
+                same_file::Handle::from_file(file)?,
+                meta.len(),
+                meta.modified()?,
+            ))
+        };
+        let Ok(original) = identity(input) else {
+            return Attempt::failed("Cannot identify the GIF source.".into());
+        };
+        let palette = stage.path().with_file_name("palette.png");
+        let Some((first, second)) =
+            command_builders::gif_passes(&staged_args, &palette.to_string_lossy())
+        else {
+            return Attempt::failed("Invalid GIF palette plan.".into());
+        };
+        if let Err(attempt) = run_media_child(
+            run,
+            &tools.ffmpeg,
+            &first,
+            total_duration,
+            reporter,
+            (0.0, 0.5),
+        ) {
+            return attempt;
+        }
+        if !identity(input).is_ok_and(|current| current == original) {
+            return Attempt::failed("The GIF source changed during palette generation.".into());
+        }
+        let result = run_media_child(
+            run,
+            &tools.ffmpeg,
+            &second,
+            total_duration,
+            reporter,
+            (50.0, 0.5),
+        );
+        if !identity(input).is_ok_and(|current| current == original) {
+            return Attempt::failed("The GIF source changed between passes.".into());
+        }
+        let _ = std::fs::remove_file(palette);
+        result
+    } else {
+        run_media_child(
+            run,
+            &tools.ffmpeg,
+            &staged_args,
+            total_duration,
+            reporter,
+            (0.0, 1.0),
+        )
+    };
+    if let Err(attempt) = phase {
+        return attempt;
+    }
+    if is_cancelled(run) {
+        return Attempt::cancelled();
+    }
+    if let Some(slot) = &target.output_identity {
+        if let Some(identity) = FileIdentity::capture(stage.path()) {
+            let _ = slot.set(identity);
+        }
+    }
+    match stage.publish(&target.dir, &target.base, target.extension) {
+        Ok(path) => Attempt {
+            cancelled: false,
+            failure_message: None,
+            published: Some(path),
+            stderr: String::new(),
+        },
+        Err(message) => {
+            crate::logging::warn(&message);
+            Attempt::failed(message)
+        }
+    }
+}
+
+fn run_media_child(
+    run: u64,
+    ffmpeg: &Path,
+    args: &[String],
+    total_duration: f64,
+    reporter: &Reporter,
+    phase: (f64, f64),
+) -> Result<(), Attempt> {
+    if is_cancelled(run) {
+        return Err(Attempt::cancelled());
+    }
+    reporter.log(&format!("Running command: ffmpeg {}\n", args.join(" ")));
+    let mut command = process_util::command(ffmpeg, args, &[], true);
     let child = match process_util::spawn(&mut command) {
         Ok(child) => child,
         Err(error) => {
             crate::logging::warn(&format!("Failed to start FFmpeg: {error}"));
-            return Attempt::failed(format!("Could not start FFmpeg: {error}"));
+            return Err(Attempt::failed(format!("Could not start FFmpeg: {error}")));
         }
     };
     {
@@ -1310,12 +1603,12 @@ fn run_ffmpeg(
         if state.run != run || state.cancelled {
             drop(state);
             process_util::kill_tree(&child);
-            return Attempt::cancelled();
+            return Err(Attempt::cancelled());
         }
         state.child = Some(Arc::clone(&child));
     }
 
-    let shared = Arc::new(AttemptShared::new(total_duration, *reporter));
+    let shared = Arc::new(AttemptShared::new(total_duration, *reporter, phase));
     let mut readers = Vec::new();
     if let Some(stream) = child.take_stdout() {
         let shared = Arc::clone(&shared);
@@ -1367,52 +1660,50 @@ fn run_ffmpeg(
             state.child = None;
         }
     }
-    let code = exit.and_then(|status| status.code());
+    let code = exit.as_ref().and_then(|status| status.code());
+    #[cfg(unix)]
+    let killed = exit
+        .as_ref()
+        .and_then(std::os::unix::process::ExitStatusExt::signal)
+        == Some(libc::SIGKILL);
+    #[cfg(not(unix))]
+    let killed = code == Some(0xC0000017u32 as i32);
     let cancelled = cancelled || is_cancelled(run);
     let stderr = shared.stderr();
     if cancelled {
-        return Attempt {
+        return Err(Attempt {
             cancelled: true,
             failure_message: None,
             published: None,
             stderr,
-        };
+        });
     }
     let failure_message = if stalled {
         Some(STALL_MESSAGE.to_string())
     } else if wait_failed {
         Some("Lost track of the FFmpeg process, so the conversion was stopped.".to_string())
+    } else if killed {
+        Some("The operating system terminated FFmpeg. If memory is low, close other apps or try a faster preset.".to_string())
     } else {
         None
     };
     if failure_message.is_some() {
-        return Attempt {
+        return Err(Attempt {
             cancelled: false,
             failure_message,
             published: None,
             stderr,
-        };
+        });
     }
-    let mut published = None;
     if code == Some(0) {
-        match stage.publish(&target.dir, &target.base, target.extension) {
-            Ok(path) => published = Some(path),
-            Err(message) => {
-                crate::logging::warn(&message);
-                return Attempt {
-                    cancelled: false,
-                    failure_message: Some(message),
-                    published: None,
-                    stderr,
-                };
-            }
-        }
-    }
-    Attempt {
-        cancelled: false,
-        failure_message: None,
-        published,
-        stderr,
+        Ok(())
+    } else {
+        Err(Attempt {
+            cancelled: false,
+            failure_message: None,
+            published: None,
+            stderr,
+        })
     }
 }
 
@@ -1568,14 +1859,21 @@ mod tests {
             bitrate: "N/A".to_string(),
             speed: "N/A".to_string(),
         };
-        assert_eq!(gate.offer(progress(10.0)).map(|p| p.percent), Some(10.0));
-        assert!(gate.offer(progress(20.0)).is_none());
-        assert!(gate.offer(progress(30.0)).is_none());
-        assert!(gate.due().is_none());
-        std::thread::sleep(PROGRESS_INTERVAL + Duration::from_millis(10));
-        assert_eq!(gate.due().map(|p| p.percent), Some(30.0));
+        let now = Instant::now();
+        assert_eq!(
+            gate.offer(progress(10.0), now).map(|p| p.percent),
+            Some(10.0)
+        );
+        assert!(gate.offer(progress(20.0), now).is_none());
+        assert!(gate.offer(progress(30.0), now).is_none());
+        assert!(gate.due(now).is_none());
+        let now = now + PROGRESS_INTERVAL;
+        assert_eq!(gate.due(now).map(|p| p.percent), Some(30.0));
         assert!(gate.flush().is_none());
-        assert_eq!(gate.offer(progress(100.0)).map(|p| p.percent), Some(100.0));
+        assert_eq!(
+            gate.offer(progress(100.0), now).map(|p| p.percent),
+            Some(100.0)
+        );
     }
 
     #[test]

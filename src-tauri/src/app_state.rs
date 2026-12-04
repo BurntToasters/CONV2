@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
+static PROFILE_LOCK: OnceLock<std::fs::File> = OnceLock::new();
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub const MAIN_WINDOW: &str = "main";
@@ -24,6 +25,16 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         .unwrap_or(data);
     std::fs::create_dir_all(&data)
         .map_err(|error| format!("Could not create {}: {error}", data.display()))?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data.join("profile.lock"))
+        .map_err(|error| format!("Could not open profile lock: {error}"))?;
+    lock.try_lock()
+        .map_err(|error| format!("Could not acquire exclusive CONV2 profile access: {error}"))?;
+    let _ = PROFILE_LOCK.set(lock);
     let _ = DATA_DIR.set(data);
     let _ = APP.set(app.clone());
     Ok(())

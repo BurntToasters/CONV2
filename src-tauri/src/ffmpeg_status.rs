@@ -839,7 +839,10 @@ enum BinaryRunState {
 }
 
 /// One `-version` attempt; the flag says the attempt timed out.
-fn version_check(binary: &Path, timeout: Duration) -> (BinaryRunState, bool) {
+fn version_check(binary: &Path, name: BinaryName, timeout: Duration) -> (BinaryRunState, bool) {
+    if binary.is_absolute() && matches!(binary.try_exists(), Ok(false)) {
+        return (BinaryRunState::Missing, false);
+    }
     let args = ["-version".to_string()];
     let mut command = process_util::command(binary, &args, &[], true);
     match process_util::run_with_timeout(
@@ -849,9 +852,18 @@ fn version_check(binary: &Path, timeout: Duration) -> (BinaryRunState, bool) {
         crate::constants::MAX_ERROR_BUFFER,
     ) {
         Ok(output) => {
+            let mut banner = output
+                .stdout
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .split_ascii_whitespace();
+            let matches_tool = banner.next() == Some(name.manifest_key())
+                && banner.next() == Some("version")
+                && banner.next().is_some();
             if output.timed_out {
                 (BinaryRunState::NotRunnable, true)
-            } else if output.code == Some(0) {
+            } else if output.code == Some(0) && matches_tool {
                 (BinaryRunState::Ok, false)
             } else {
                 (BinaryRunState::NotRunnable, false)
@@ -864,18 +876,20 @@ fn version_check(binary: &Path, timeout: Duration) -> (BinaryRunState, bool) {
     }
 }
 
-/// v1's runVersionCheck: `-version`, ten seconds, exit code 0 means ok. A
+/// Require the requested tool's version banner and a successful exit. A
 /// spawn failure for a missing binary is `missing`; anything else (including
 /// a timeout) is `not-runnable`.
-fn run_version_check(binary: &Path) -> BinaryRunState {
-    version_check(binary, BINARY_CHECK_TIMEOUT).0
+fn run_version_check(binary: &Path, name: BinaryName) -> BinaryRunState {
+    version_check(binary, name, BINARY_CHECK_TIMEOUT).0
 }
 
 /// The check for a binary not yet verified: a timeout is retried once with a
 /// longer limit, since the first run can include an antivirus scan.
-fn run_first_version_check(binary: &Path) -> BinaryRunState {
-    match version_check(binary, BINARY_CHECK_TIMEOUT) {
-        (BinaryRunState::NotRunnable, true) => version_check(binary, FIRST_RUN_RETRY_TIMEOUT).0,
+fn run_first_version_check(binary: &Path, name: BinaryName) -> BinaryRunState {
+    match version_check(binary, name, BINARY_CHECK_TIMEOUT) {
+        (BinaryRunState::NotRunnable, true) => {
+            version_check(binary, name, FIRST_RUN_RETRY_TIMEOUT).0
+        }
         (state, _) => state,
     }
 }
@@ -930,9 +944,10 @@ fn compute_status(plan: &StatusPlan, previously_verified: bool) -> FFmpegStatus 
         .iter()
         .map(|binary| {
             let effective = binary.effective.clone();
+            let name = binary.name;
             std::thread::spawn(move || match effective {
-                Some(path) if previously_verified => run_version_check(&path),
-                Some(path) => run_first_version_check(&path),
+                Some(path) if previously_verified => run_version_check(&path, name),
+                Some(path) => run_first_version_check(&path, name),
                 None => BinaryRunState::Missing,
             })
         })
@@ -1095,14 +1110,6 @@ mod tests {
     use super::*;
     use crate::types_ffmpeg::test_support;
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir()
-            .join("conv2-ffmpeg-status-test")
-            .join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     fn write_manifest(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("checksums.json");
         std::fs::write(&path, body).unwrap();
@@ -1128,9 +1135,9 @@ mod tests {
 
     #[test]
     fn expected_checksum_reads_manifest_keys() {
-        let dir = temp_dir("manifest");
+        let dir = tempfile::tempdir().unwrap();
         let manifest = write_manifest(
-            &dir,
+            dir.path(),
             r#"{"win:x64":{"binaries":{"ffmpeg":{"sha256":"abc123"},
                 "ffprobe":{"sha256":"def456"}}}}"#,
         );
@@ -1152,14 +1159,14 @@ mod tests {
 
     #[test]
     fn file_signature_tracks_size_and_absence() {
-        let dir = temp_dir("signature");
-        let path = dir.join("file.bin");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.bin");
         std::fs::write(&path, b"12345").unwrap();
         let signature = file_signature(&path);
         assert!(signature.starts_with(&format!("{}:5:", path.display())));
         assert_eq!(
-            file_signature(&dir.join("missing.bin")),
-            format!("{}:absent", dir.join("missing.bin").display())
+            file_signature(&dir.path().join("missing.bin")),
+            format!("{}:absent", dir.path().join("missing.bin").display())
         );
         std::fs::write(&path, b"1234567").unwrap();
         assert_ne!(signature, file_signature(&path));
@@ -1167,8 +1174,8 @@ mod tests {
 
     #[test]
     fn plan_key_changes_with_binary_state() {
-        let dir = temp_dir("plan-key");
-        let binary = dir.join("ffmpeg");
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("ffmpeg");
         std::fs::write(&binary, b"one").unwrap();
         let first = StatusPlan {
             using_bundled: true,
@@ -1196,27 +1203,27 @@ mod tests {
     #[cfg(unix)]
     fn version_check_classifies_spawn_results() {
         assert_eq!(
-            run_version_check(Path::new("/usr/bin/true")),
-            BinaryRunState::Ok
-        );
-        assert_eq!(
-            run_version_check(Path::new("/usr/bin/false")),
+            run_version_check(Path::new("/usr/bin/true"), BinaryName::Ffmpeg),
             BinaryRunState::NotRunnable
         );
         assert_eq!(
-            run_version_check(Path::new("/nonexistent/conv2-missing")),
+            run_version_check(Path::new("/usr/bin/false"), BinaryName::Ffmpeg),
+            BinaryRunState::NotRunnable
+        );
+        assert_eq!(
+            run_version_check(Path::new("/nonexistent/conv2-missing"), BinaryName::Ffprobe),
             BinaryRunState::Missing
         );
     }
 
     #[test]
     fn verify_thin_binary_against_manifest() {
-        let dir = temp_dir("verify-thin");
-        let binary = dir.join("conv2-ffmpeg");
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("conv2-ffmpeg");
         std::fs::write(&binary, b"thin-binary-payload").unwrap();
         let digest = fs_util::sha256_file(&binary).unwrap();
         let manifest = write_manifest(
-            &dir,
+            dir.path(),
             &format!(r#"{{"linux:x64":{{"binaries":{{"ffmpeg":{{"sha256":"{digest}"}}}}}}}}"#),
         );
         assert!(verify_bundled_binary_checksum(
@@ -1228,7 +1235,7 @@ mod tests {
             true
         ));
         // Wrong digest fails closed even in dev.
-        let bad_dir = dir.join("bad");
+        let bad_dir = dir.path().join("bad");
         std::fs::create_dir_all(&bad_dir).unwrap();
         let bad = write_manifest(
             &bad_dir,
@@ -1246,8 +1253,8 @@ mod tests {
 
     #[test]
     fn verify_open_dev_closed_packaged_without_manifest() {
-        let dir = temp_dir("verify-open");
-        let binary = dir.join("conv2-ffmpeg");
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("conv2-ffmpeg");
         std::fs::write(&binary, b"payload").unwrap();
         // No manifest in reach: dev keeps working, packaged fails closed.
         assert!(verify_bundled_binary_checksum(
@@ -1267,7 +1274,7 @@ mod tests {
             true
         ));
         // Missing target behaves the same way.
-        let manifest = write_manifest(&dir, r#"{"win:x64":{"binaries":{}}}"#);
+        let manifest = write_manifest(dir.path(), r#"{"win:x64":{"binaries":{}}}"#);
         assert!(verify_bundled_binary_checksum(
             &binary,
             BinaryName::Ffmpeg,
@@ -1313,8 +1320,8 @@ mod tests {
 
     #[test]
     fn mac_fat_slice_finds_the_current_arch() {
-        let dir = temp_dir("fat-slice");
-        let path = fat_file(&dir, b"x64-slice-bytes!!", b"arm64-slice-bytes");
+        let dir = tempfile::tempdir().unwrap();
+        let path = fat_file(dir.path(), b"x64-slice-bytes!!", b"arm64-slice-bytes");
         assert_eq!(
             find_mac_fat_slice(&path, "x64").unwrap(),
             Some((8 + 40, 17))
@@ -1325,21 +1332,21 @@ mod tests {
         );
         assert_eq!(find_mac_fat_slice(&path, "ia32").unwrap(), None);
         // A thin file is not a fat container.
-        let thin = dir.join("thin");
+        let thin = dir.path().join("thin");
         std::fs::write(&thin, b"macho-thin").unwrap();
         assert_eq!(find_mac_fat_slice(&thin, "x64").unwrap(), None);
     }
 
     #[test]
     fn verify_universal_binary_via_slice() {
-        let dir = temp_dir("fat-verify");
-        let path = fat_file(&dir, b"x64-slice-bytes!!", b"arm64-slice-bytes");
+        let dir = tempfile::tempdir().unwrap();
+        let path = fat_file(dir.path(), b"x64-slice-bytes!!", b"arm64-slice-bytes");
         // sha256_file of a standalone copy equals the in-file slice digest.
-        let standalone = dir.join("arm64-only");
+        let standalone = dir.path().join("arm64-only");
         std::fs::write(&standalone, b"arm64-slice-bytes").unwrap();
         let arm64_digest = fs_util::sha256_file(&standalone).unwrap();
         let manifest = write_manifest(
-            &dir,
+            dir.path(),
             &format!(
                 r#"{{"mac:arm64":{{"binaries":{{"ffmpeg":{{"sha256":"{arm64_digest}"}}}}}}}}"#
             ),
@@ -1394,8 +1401,8 @@ mod tests {
 
     #[test]
     fn authenticode_layout_requires_cert_at_eof() {
-        let dir = temp_dir("authenticode");
-        let path = synthetic_signed_pe(&dir, 4);
+        let dir = tempfile::tempdir().unwrap();
+        let path = synthetic_signed_pe(dir.path(), 4);
         let mut reader = RangeReader::open(&path).unwrap();
         let head = reader
             .read_at(0, reader.size.min(PE_HEADER_READ_BYTES))
@@ -1405,7 +1412,7 @@ mod tests {
         assert_eq!(layout.cert_offset + 48, reader.size);
 
         // Appending data after the cert table kills all candidates.
-        let appended = dir.join("appended.exe");
+        let appended = dir.path().join("appended.exe");
         let mut bytes = std::fs::read(&path).unwrap();
         bytes.push(0);
         std::fs::write(&appended, bytes).unwrap();
@@ -1418,15 +1425,15 @@ mod tests {
 
     #[test]
     fn authenticode_candidates_cover_zero_paddings() {
-        let dir = temp_dir("authenticode-candidates");
-        let padded = synthetic_signed_pe(&dir, 4);
+        let dir = tempfile::tempdir().unwrap();
+        let padded = synthetic_signed_pe(dir.path(), 4);
         let candidates = authenticode_stripped_sha256_candidates(&padded).unwrap();
         // pad=0..=4 are all zero tails, each with checksum 0 and folded+len.
         assert!(!candidates.is_empty());
         assert!(candidates.len() >= 5);
 
         // A tampered pad byte removes the padded lengths from the candidate set.
-        let tampered = dir.join("tampered.exe");
+        let tampered = dir.path().join("tampered.exe");
         let mut bytes = std::fs::read(&padded).unwrap();
         let tamper_at = bytes.len() - 48 - 4; // first byte of the 4-byte pad
         bytes[tamper_at] = 1;
@@ -1437,8 +1444,8 @@ mod tests {
 
     #[test]
     fn authenticode_returns_empty_for_unsigned_files() {
-        let dir = temp_dir("authenticode-unsigned");
-        let plain = dir.join("plain.exe");
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain.exe");
         std::fs::write(&plain, b"not a PE file at all").unwrap();
         assert!(authenticode_stripped_sha256_candidates(&plain)
             .unwrap()
@@ -1449,11 +1456,12 @@ mod tests {
     #[cfg(unix)]
     fn compute_status_classifies_plans() {
         // Bundled but absent: missing.
+        let dir = tempfile::tempdir().unwrap();
         let plan = StatusPlan {
             using_bundled: true,
             binaries: vec![BinaryPlan {
                 name: BinaryName::Ffmpeg,
-                effective: Some(temp_dir("compute").join("absent-ffmpeg")),
+                effective: Some(dir.path().join("absent-ffmpeg")),
                 source: None,
             }],
         };
@@ -1462,7 +1470,7 @@ mod tests {
             FFmpegStatusReason::Missing
         );
 
-        // System binaries that run: ok without verification.
+        // A successful unrelated program cannot stand in for FFmpeg.
         let plan = StatusPlan {
             using_bundled: false,
             binaries: vec![BinaryPlan {
@@ -1472,8 +1480,8 @@ mod tests {
             }],
         };
         let status = compute_status(&plan, false);
-        assert!(status.ok);
-        assert_eq!(status.reason, FFmpegStatusReason::Ok);
+        assert!(!status.ok);
+        assert_eq!(status.reason, FFmpegStatusReason::NotRunnable);
 
         // A system binary that exits nonzero: not-runnable.
         let plan = StatusPlan {

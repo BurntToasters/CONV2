@@ -315,11 +315,10 @@ async fn read_update_manifest(response: reqwest::Response) -> Result<serde_json:
 /// Points the Linux TLS trust store at a system CA bundle when the environment
 /// has no override. Does nothing on other platforms and only writes once.
 ///
-/// Call this from the main thread during app setup, before starting any thread
-/// that reads the environment: [`std::env::set_var`] is unsafe while another
-/// thread may be inside `getenv`. Later calls are no-ops. The plugin setup hook
-/// already calls it.
-pub fn configure_ssl_env_once() {
+/// # Safety
+/// The first call on Linux must precede all other threads. Environment reads
+/// from native libraries can race an environment change.
+pub unsafe fn configure_ssl_env_once() {
     #[cfg(target_os = "linux")]
     {
         use std::sync::Once;
@@ -332,8 +331,7 @@ pub fn configure_ssl_env_once() {
                     "/etc/pki/tls/certs/ca-bundle.crt",
                 ] {
                     if std::path::Path::new(candidate).is_file() {
-                        // SAFETY: setup-time call on the main thread; `Once`
-                        // bounds this to a single write per process.
+                        // SAFETY: the caller runs this before other threads start.
                         unsafe { std::env::set_var("SSL_CERT_FILE", candidate) };
                         break;
                     }
@@ -1479,10 +1477,11 @@ impl Update {
         temporary_roots.push(std::env::temp_dir());
         let backup =
             appimage_install::install_appimage_at(&self.extract_path, &payload, &temporary_roots)?;
-        log::info!(
-            "installed validated AppImage; previous image is recoverable at {}",
-            backup.display()
-        );
+        if let Err(error) = std::fs::remove_file(&backup).and_then(|()| {
+            std::fs::remove_dir(backup.parent().expect("private AppImage work directory"))
+        }) {
+            log::warn!("could not retire AppImage recovery copy at {}: {error}", backup.display());
+        }
         Ok(())
     }
 
@@ -1752,7 +1751,7 @@ impl Update {
     fn install_inner_locked(&self, bytes: &[u8]) -> Result<()> {
         use crate::install_safety::{
             is_cross_device, macos_app_bundle_complete, macos_app_bundle_identity,
-            macos_update_backup_path, move_dir_replacing, MacosBundleIdentity,
+            macos_update_backup_path, MacosBundleIdentity,
             MACOS_PRIVILEGED_INSTALL_SCRIPT,
         };
         use std::os::unix::fs::PermissionsExt;
@@ -1782,8 +1781,7 @@ impl Update {
             )));
         }
 
-        // Owner-only: the privileged step trusts this tree, so no other local
-        // user may rewrite it between validation and the swap.
+        // Confine the ordinary extraction to an owner-only staging directory.
         let tmp_extract_dir = match tempfile::Builder::new()
             .prefix(".conv2-updated-app-")
             .permissions(std::fs::Permissions::from_mode(0o700))
@@ -1854,22 +1852,41 @@ impl Update {
             swap_macos_app_contents(
                 tmp_extract_dir.path(),
                 &self.extract_path,
-                &backup_path,
                 &expected_identity,
-                move_dir_replacing,
+                atomic_exchange_contents,
             )
         };
 
-        // Only `Contents` moved out of the staging directory, so dropping
-        // `tmp_extract_dir` removes what is left of it.
+        // On success the staging directory holds the prior Contents.
         match unprivileged {
             Ok(()) => {}
             Err(err)
                 if err.kind() == std::io::ErrorKind::PermissionDenied || is_cross_device(&err) =>
             {
                 log::debug!("app installation needs admin privileges");
+                use std::os::unix::fs::MetadataExt;
+                let live = std::fs::symlink_metadata(&self.extract_path)?;
+                if !live.is_dir() {
+                    return Err(Error::Io(std::io::Error::other("installed bundle directory is unavailable")));
+                }
+                let live_id = format!("{}:{}", live.dev(), live.ino());
                 let src = self.extract_path.to_string_lossy().into_owned();
-                let new = tmp_extract_dir.path().to_string_lossy().into_owned();
+                use sha2::{Digest, Sha256};
+                use std::io::{Read, Write};
+                // Bind the administrator's copy to the signed bytes held by this process.
+                let mut archive = tempfile::NamedTempFile::new()?;
+                let mut reader = macos_archive_decoder(bytes)?;
+                let mut hasher = Sha256::new();
+                let mut buffer = [0u8; 65536];
+                loop {
+                    let count = reader.read(&mut buffer)?;
+                    if count == 0 { break; }
+                    hasher.update(&buffer[..count]);
+                    archive.write_all(&buffer[..count])?;
+                }
+                let digest = format!("{:x}", hasher.finalize());
+                let length = archive.as_file().metadata()?.len().to_string();
+                let new = archive.path().to_string_lossy().into_owned();
                 let backup = backup_path.to_string_lossy().into_owned();
                 let bundle_identifier = expected_identity.bundle_identifier.clone();
                 let executable = expected_identity.executable.clone();
@@ -1895,6 +1912,9 @@ impl Update {
                                         osakit::Value::String(backup),
                                         osakit::Value::String(bundle_identifier),
                                         osakit::Value::String(executable),
+                                        osakit::Value::String(digest),
+                                        osakit::Value::String(length),
+                                        osakit::Value::String(live_id),
                                     ],
                                 )
                                 .map_err(|error| error.to_string())
@@ -1926,7 +1946,14 @@ impl Update {
                     log::warn!("could not remove validated updater backup: {error}");
                 }
             }
-            Err(err) => return Err(err.into()),
+            Err(err) => {
+                if macos_bundle_matches(tmp_extract_dir.path(), &expected_identity)
+                    && !macos_bundle_matches(&self.extract_path, &expected_identity)
+                {
+                    let _ = tmp_extract_dir.keep();
+                }
+                return Err(err.into());
+            }
         }
 
         let _ = std::process::Command::new("touch")
@@ -2034,57 +2061,35 @@ fn remove_validated_macos_backup(
     Ok(())
 }
 
-/// Swap the installed app's `Contents` for the staged one. The outer `.app`
-/// directory stays in place: a Dock item is a file bookmark, which follows the
-/// directory's file id, so moving the outer directory to the backup made the
-/// Dock keep a second, stale icon after restart. `backup` holds the old
-/// `Contents`, so it passes the same identity checks as a whole bundle.
-/// Failure modes: e2e/macos-update-dock.failure-modes.md.
+/// Atomically exchange Contents while preserving the outer bundle file ID.
+#[cfg(target_os = "macos")]
+fn atomic_exchange_contents(first: &Path, second: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let first = CString::new(first.as_os_str().as_bytes())?;
+    let second = CString::new(second.as_os_str().as_bytes())?;
+    // Both C strings live through this single synchronous filesystem operation.
+    if unsafe { libc::renamex_np(first.as_ptr(), second.as_ptr(), libc::RENAME_SWAP) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn swap_macos_app_contents(
     staged: &Path,
     live: &Path,
-    backup: &Path,
     expected: &crate::install_safety::MacosBundleIdentity,
-    move_contents: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    mut exchange: impl FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    // Recovery has already removed any earlier backup; create_dir refuses to
-    // overwrite one that appeared since.
-    std::fs::create_dir(backup)?;
-    if let Err(error) = std::fs::rename(live.join("Contents"), backup.join("Contents")) {
-        let _ = std::fs::remove_dir(backup);
-        return Err(error);
-    }
-    let installed = move_contents(&staged.join("Contents"), &live.join("Contents")).and_then(|()| {
-        if macos_bundle_matches(live, expected) {
-            Ok(())
-        } else {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "installed app bundle failed identity validation",
-            ))
-        }
-    });
-    if let Err(error) = installed {
-        if let Err(restore_error) = restore_macos_live_bundle(live, backup, expected) {
-            return Err(std::io::Error::new(
-                restore_error.kind(),
-                format!(
-                    "{error}; could not restore the app Contents: {restore_error}; the backup is kept at {}",
-                    backup.display()
-                ),
-            ));
-        }
-        return Err(error);
-    }
-    // The backup was validated before the swap and stays a complete recovery
-    // point until the new live bundle has passed the same identity check.
-    if let Err(error) = remove_validated_macos_backup(backup, expected) {
-        // The new live bundle is complete. Keep the install successful and
-        // leave the validated backup for the next recovery pass.
-        log::warn!("could not remove validated updater backup: {error}");
-    }
-    Ok(())
+    let src = staged.join("Contents");
+    let dest = live.join("Contents");
+    exchange(&src, &dest)?;
+    if macos_bundle_matches(live, expected) { return Ok(()); }
+    exchange(&src, &dest).map_err(|error| std::io::Error::other(format!(
+        "installed app failed validation and rollback failed ({error}); previous bundle at {}", staged.display()
+    )))?;
+    Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "installed app failed validation"))
 }
 
 /// Move the backup's `Contents` back into the installed directory, keeping
@@ -3282,7 +3287,7 @@ mod tests {
             "privileged install must validate required bundle resources"
         );
         assert!(
-            MACOS_PRIVILEGED_INSTALL_SCRIPT.contains("/bin/test -d \\\"$SRC/Contents\\\""),
+            MACOS_PRIVILEGED_INSTALL_SCRIPT.contains("valid_bundle \\\"$SRC\\\""),
             "privileged install must verify Contents before deleting the backup"
         );
         assert!(
@@ -3701,13 +3706,11 @@ mod macos_dock_identity_tests {
         let stage = tempfile::tempdir().unwrap();
         write_bundle(stage.path(), "new");
         let inode_before = inode(&app);
-        let error = swap_macos_app_contents(stage.path(), &app, &backup, &identity(), |_, dest| {
-            std::fs::create_dir(dest)?;
-            std::fs::write(dest.join("partial"), "incomplete")?;
-            Err(std::io::Error::other("injected copy failure"))
-        })
-        .unwrap_err();
-        assert!(error.to_string().contains("injected copy failure"), "{error}");
+        let error = swap_macos_app_contents(stage.path(), &app, &identity(), |_, dest| {
+            assert!(dest.join("MacOS/conv2").is_file());
+            Err(std::io::Error::other("injected exchange failure"))
+        }).unwrap_err();
+        assert!(error.to_string().contains("injected exchange failure"), "{error}");
         assert_eq!(version(&app), "old");
         assert!(!app.join("Contents/partial").exists());
         assert!(!app.join("Contents/Contents").exists());
@@ -3722,17 +3725,16 @@ mod macos_dock_identity_tests {
         let (_root, app, backup) = installed_fixture();
         let stage = tempfile::tempdir().unwrap();
         write_bundle(stage.path(), "new");
-        let app_for_lock = app.clone();
-        let error = swap_macos_app_contents(stage.path(), &app, &backup, &identity(), move |_, _| {
-            std::fs::set_permissions(&app_for_lock, std::fs::Permissions::from_mode(0o555))?;
-            Err(std::io::Error::other("injected move failure"))
-        })
-        .unwrap_err();
-        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let message = error.to_string();
-        assert!(message.contains("injected move failure") && message.contains("backup is kept"), "{message}");
-        assert_eq!(version(&backup), "old");
-        assert!(macos_bundle_matches(&backup, &identity()));
+        let mut exchanged = false;
+        let error = swap_macos_app_contents(stage.path(), &app, &identity(), |src, dest| {
+            if exchanged { return Err(std::io::Error::other("injected rollback failure")); }
+            atomic_exchange_contents(src, dest)?;
+            exchanged = true;
+            std::fs::remove_file(dest.join("Info.plist"))
+        }).unwrap_err();
+        assert!(error.to_string().contains("injected rollback failure"));
+        assert!(macos_bundle_matches(stage.path(), &identity()));
+        assert!(!backup.exists());
     }
 
     // Row 5.
@@ -3792,14 +3794,22 @@ mod macos_dock_identity_tests {
     }
 
     fn run_admin_script(script: &str, app: &Path, stage: &Path, backup: &Path) -> bool {
+        use sha2::{Digest, Sha256};
+        let archive = tempfile::NamedTempFile::new().unwrap();
+        let mut tar = tar::Builder::new(archive.as_file());
+        tar.append_dir_all("CONV2.app", stage).unwrap();
+        tar.finish().unwrap();
+        let digest = format!("{:x}", Sha256::digest(std::fs::read(archive.path()).unwrap()));
+        // Synthetic Mach-O headers cannot carry a Developer ID signature.
         let body = script.replace(" with administrator privileges", "")
-            + "\non run argv\nreturn installUpdate(item 1 of argv, item 2 of argv, item 3 of argv, item 4 of argv, item 5 of argv)\nend run\n";
+            .replace("/usr/bin/codesign --verify --deep --strict --all-architectures", "/usr/bin/true")
+            + "\non run argv\nreturn installUpdate(item 1 of argv, item 2 of argv, item 3 of argv, item 4 of argv, item 5 of argv, item 6 of argv, item 7 of argv, item 8 of argv)\nend run\n";
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), body).unwrap();
         std::process::Command::new("/usr/bin/osascript")
             .arg(file.path())
-            .args([app, stage, backup])
-            .args(["run.rosie.conv2", "conv2"])
+            .args([app, archive.path(), backup])
+            .args(["run.rosie.conv2", "conv2", &digest, &archive.as_file().metadata().unwrap().len().to_string(), &format!("{}:{}", std::fs::metadata(app).unwrap().dev(), inode(app))])
             .status()
             .unwrap()
             .success()
@@ -3821,7 +3831,7 @@ mod macos_dock_identity_tests {
         assert_eq!(canonical(&resolve(&mark)), canonical(&app));
 
         let failing = MACOS_PRIVILEGED_INSTALL_SCRIPT.replace(
-            "/bin/mv -f \\\"$NEW/Contents\\\" \\\"$SRC/Contents\\\"",
+            "exchange \\\"$NEW/Contents\\\" \\\"$SRC/Contents\\\"",
             "/usr/bin/false",
         );
         assert_ne!(failing, MACOS_PRIVILEGED_INSTALL_SCRIPT, "fault injection must match");
@@ -3833,6 +3843,11 @@ mod macos_dock_identity_tests {
         assert_eq!(inode(&app), inode_before);
         assert!(leftovers(root.path()).is_empty());
 
+        let wrong_digest = MACOS_PRIVILEGED_INSTALL_SCRIPT.replace("= \\\"$DIGEST\\\"", "= invalid");
+        assert_ne!(wrong_digest, MACOS_PRIVILEGED_INSTALL_SCRIPT);
+        assert!(!run_admin_script(&wrong_digest, &app, stage.path(), &backup));
+        assert_eq!(version(&app), "new");
+
         // Recovery inside the script: installed Contents missing, backup complete.
         std::fs::create_dir(&backup).unwrap();
         std::fs::rename(app.join("Contents"), backup.join("Contents")).unwrap();
@@ -3841,6 +3856,6 @@ mod macos_dock_identity_tests {
         assert!(run_admin_script(MACOS_PRIVILEGED_INSTALL_SCRIPT, &app, stage.path(), &backup));
         assert_eq!(version(&app), "newest");
         assert_eq!(inode(&app), inode_before);
-        assert!(leftovers(root.path()).is_empty());
+        assert_eq!(version(&backup), "new"); // retired by the unprivileged caller
     }
 }

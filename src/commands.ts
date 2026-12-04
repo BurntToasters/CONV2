@@ -51,11 +51,11 @@ export interface Commands {
   log_error: { args: { message: string }; result: void };
   mark_main_window_ready: { args: void; result: void };
   notify_settings_flushed: { args: { generation: number }; result: void };
-  check_for_updates: { args: void; result: void };
-  download_update: { args: void; result: void };
-  install_update: { args: void; result: void };
-  cancel_update_download: { args: void; result: void };
-  set_update_channel: { args: { channel: Ipc.UpdateChannel }; result: void };
+  check_for_updates: { args: void; result: Ipc.UpdateStatePayload };
+  download_update: { args: void; result: Ipc.UpdateStatePayload };
+  install_update: { args: void; result: Ipc.UpdateStatePayload };
+  cancel_update_download: { args: void; result: Ipc.UpdateStatePayload };
+  set_update_channel: { args: { channel: Ipc.UpdateChannel }; result: Ipc.UpdateStatePayload };
 }
 
 /** Partial settings patch, as v1's SaveSettingsPayload accepted. The update

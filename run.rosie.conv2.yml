@@ -22,6 +22,7 @@ finish-args:
   # The updater feed check and telemetry-free update notices need network.
   - --share=network
   # Least-privilege locations for converting existing files.
+  - --filesystem=~/.var/app/com.burnttoasters.conv2/config/conv2:ro
   - --filesystem=home
   - --filesystem=xdg-videos
   - --filesystem=xdg-download
@@ -75,9 +76,10 @@ modules:
             ;;
         esac
       # Regenerate licenses.json so the in-app licenses view ships current data.
-      - npm run licenses
+      - npm run release:licenses
       - npm run build
-      - npx tauri build --no-bundle -- --locked
+      - npx tauri build --config src-tauri/tauri.notices.conf.json --no-bundle -- --locked
+      - node scripts/verify-renderer-notices.cjs dist
       - install -Dm755 src-tauri/target/release/conv2 /app/bin/conv2
       - |
         case "$FLATPAK_ARCH" in
@@ -87,10 +89,14 @@ modules:
         esac
         for sidecar in conv2-ffmpeg conv2-ffprobe; do
           install -Dm755 "src-tauri/binaries/${sidecar}-${triple}" "/app/bin/${sidecar}"
+          cmp "src-tauri/binaries/${sidecar}-${triple}" "/app/bin/${sidecar}"
         done
       # Ship bundle.resources where tauri-utils resolves resource_dir for
       # /app/bin/conv2 (exe_dir/../lib/CONV2); the runtime checksum gate
       # fails closed when ffmpeg/checksums.json is absent.
+      - mkdir -p /app/share/conv2
+      - cp -R src-tauri/target/release/notices /app/share/conv2/notices
+      - node scripts/verify-renderer-notices.cjs /app/share/conv2/notices
       - install -Dm644 resources/ffmpeg/NOTICE.txt /app/lib/CONV2/ffmpeg/NOTICE.txt
       - install -Dm644 resources/ffmpeg/ffmpeg_license.txt /app/lib/CONV2/ffmpeg/LICENSE.txt
       - install -Dm644 resources/ffmpeg/SOURCE_OFFER.txt /app/lib/CONV2/ffmpeg/SOURCE_OFFER.txt

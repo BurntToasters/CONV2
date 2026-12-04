@@ -5,7 +5,7 @@ use crate::command_builders::EncodeVendor;
 use crate::types::{GpuCodec, GpuVendor};
 
 pub const TONEMAP_FILTER: &str =
-    "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
+    "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p,sidedata=delete:type=MASTERING_DISPLAY_METADATA,sidedata=delete:type=CONTENT_LIGHT_LEVEL";
 
 const EIGHT_BIT_CATEGORIES: &[&str] = &["h264", "avi", "gif", "webp"];
 const HDR_TRANSFERS: &[&str] = &["smpte2084", "arib-std-b67"];
@@ -151,7 +151,7 @@ pub fn plan_video_pipeline(input: PipelineInput<'_>) -> PipelinePlan {
     };
     if is_hdr && eight_bit_target {
         plan.warning = Some(
-            "HDR source into an 8-bit format: this FFmpeg build cannot tone-map, colours may look washed out."
+            "Cannot convert this HDR source to SDR. The active FFmpeg build lacks the required tone-mapping filters."
                 .to_string(),
         );
     }
@@ -208,8 +208,8 @@ pub fn apply_video_filter(args: &[String], filter: &str) -> Vec<String> {
     let mut next = args.to_vec();
     if let Some(index) = next.iter().position(|arg| arg == "-filter_complex") {
         if let Some(graph) = next.get(index + 1) {
-            if let Some(rest) = graph.strip_prefix("[0:v]") {
-                next[index + 1] = format!("[0:v]{filter},{rest}");
+            if let Some(rest) = graph.strip_prefix("[0:V:0]") {
+                next[index + 1] = format!("[0:V:0]{filter},{rest}");
                 return next;
             }
         }
@@ -310,12 +310,12 @@ mod tests {
             apply_video_filter(&vf, "fps=5")[3],
             "fps=5,scale=2".to_string()
         );
-        let graph = ["-i", "in", "-filter_complex", "[0:v]split[a][b]", "out"]
+        let graph = ["-i", "in", "-filter_complex", "[0:V:0]split[a][b]", "out"]
             .map(str::to_string)
             .to_vec();
         assert_eq!(
             apply_video_filter(&graph, "fps=5")[3],
-            "[0:v]fps=5,split[a][b]"
+            "[0:V:0]fps=5,split[a][b]"
         );
         let bare = ["-i", "in", "out"].map(str::to_string).to_vec();
         assert_eq!(

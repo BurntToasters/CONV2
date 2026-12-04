@@ -115,7 +115,7 @@ pub fn ensure_mp4_playback_compatibility_args(
 const WEBM_VIDEO_CODECS: [&str; 3] = ["vp8", "vp9", "av1"];
 /// Verified against the bundled build: the WebM muxer copies only these.
 const WEBM_AUDIO_CODECS: [&str; 2] = ["opus", "vorbis"];
-const MP4_UNSUPPORTED_VIDEO_CODECS: [&str; 3] = ["vp8", "vp9", "theora"];
+const MP4_UNSUPPORTED_VIDEO_CODECS: [&str; 2] = ["vp8", "theora"];
 
 fn known_codec(codec: Option<&str>) -> Option<String> {
     codec
@@ -280,7 +280,7 @@ mod tests {
         assert!(get_remux_incompatibility_reason(Some("vp9"), "webm", Some("aac")).is_some());
         assert!(get_remux_incompatibility_reason(Some("vp9"), "webm", Some("opus")).is_none());
         assert!(get_remux_incompatibility_reason(Some("h264"), "webm", None).is_some());
-        assert!(get_remux_incompatibility_reason(Some("vp9"), "mp4", None).is_some());
+        assert!(get_remux_incompatibility_reason(Some("vp9"), "mp4", None).is_none());
         assert!(get_remux_incompatibility_reason(Some("unknown"), "webm", None).is_none());
     }
 

@@ -1,7 +1,8 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory = $true)][string]$FilePath
+  [Parameter(Mandatory = $true)][string]$FilePath,
+  [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedSha256
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -36,6 +37,11 @@ try {
   } | ConvertTo-Json -Depth 4
   [IO.File]::WriteAllText($metadataPath, $metadata, (New-Object Text.UTF8Encoding($false)))
 
+  if ($ExpectedSha256) {
+    if ([IO.Path]::GetFileName($resolved) -ne 'conv2.exe') { throw "Unexpected finalizer input: $resolved" }
+    $inputHash = (Get-FileHash -LiteralPath $resolved -Algorithm SHA256).Hash
+    if ($inputHash -ne $ExpectedSha256) { throw "Windows signing input digest changed: $resolved" }
+  }
   Write-Host "Artifact Signing: $resolved"
   & $tools.SignToolPath sign /v /debug /fd SHA256 /tr 'http://timestamp.acs.microsoft.com' /td SHA256 /dlib $tools.DlibPath /dmdf $metadataPath $resolved
   if ($LASTEXITCODE -ne 0) { throw "SignTool failed with exit code $LASTEXITCODE for $resolved" }
