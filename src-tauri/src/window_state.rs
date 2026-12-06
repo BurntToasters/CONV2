@@ -26,6 +26,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 const FILE_NAME: &str = "windowState.json";
@@ -202,6 +203,9 @@ pub fn load() -> WindowState {
 
 /// Last bounds seen while the window was in its normal state.
 static NORMAL_BOUNDS: Mutex<Option<WindowState>> = Mutex::new(None);
+/// Move/resize sampling interval; Windows sends these per frame while dragging.
+const TRACK_INTERVAL: Duration = Duration::from_millis(150);
+static LAST_TRACK: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn displays(app: &AppHandle) -> Vec<Rect> {
     app.available_monitors()
@@ -285,8 +289,31 @@ pub fn restore(app: &AppHandle, window: &WebviewWindow) {
     }
 }
 
-/// Call on every Moved/Resized event of the main window.
+/// Call on every Moved/Resized event of the main window. Sampling is
+/// throttled; `save` forces one final read so the last event is not lost.
 pub fn track(window: &WebviewWindow) {
+    track_inner(window, false);
+}
+
+fn track_inner(window: &WebviewWindow, force: bool) {
+    if !force {
+        let now = Instant::now();
+        let due = {
+            let mut last = LAST_TRACK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let due = last
+                .as_ref()
+                .is_none_or(|at| now.duration_since(*at) >= TRACK_INTERVAL);
+            if due {
+                *last = Some(now);
+            }
+            due
+        };
+        if !due {
+            return;
+        }
+    }
     if window.is_maximized().unwrap_or(false)
         || window.is_minimized().unwrap_or(false)
         || window.is_fullscreen().unwrap_or(false)
@@ -325,8 +352,13 @@ pub fn save(app: &AppHandle) {
         return;
     };
     if window.is_minimized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
-        track(&window);
+        // The minimized/fullscreen bounds are not the user's window bounds.
+        LAST_TRACK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
     }
+    track_inner(&window, true);
     let Some(mut state) = NORMAL_BOUNDS.lock().ok().and_then(|slot| *slot) else {
         return;
     };

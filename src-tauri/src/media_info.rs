@@ -544,8 +544,8 @@ mod tests {
             return; // sidecars not prepared on this target
         };
         if stub {
-            // TODO: ffprobe is a stub; spawn-based verification runs only
-            // where real binaries were prepared.
+            // Development stubs: spawn-based verification runs only where
+            // real binaries were prepared.
             return;
         }
         let dir = tempfile::tempdir().unwrap();

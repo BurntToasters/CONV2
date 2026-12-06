@@ -55,7 +55,11 @@ modules:
         set -eu
         PINNED="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)"[[:space:]]*$/\1/p' rust-toolchain.toml)"
         test -n "$PINNED"
-        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain "$PINNED" --profile minimal
+        RUSTUP_INIT_SHA256=d890e2fef6fa991b19cde2e608199bc1dca4e37f41f884edf8849ff693048de6
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o rustup-init.sh
+        echo "$RUSTUP_INIT_SHA256  rustup-init.sh" | sha256sum -c -
+        sh rustup-init.sh -y --default-toolchain "$PINNED" --profile minimal
+        rm -f rustup-init.sh
         test "$(rustc --version | cut -d' ' -f2)" = "$PINNED"
       # The node24 SDK ships an older npm; engines/packageManager need 12.2.1.
       - npm install --global npm@12.2.1 --ignore-scripts --engine-strict=false --no-audit --no-fund --prefix /run/build/conv2/npm-global

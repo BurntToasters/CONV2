@@ -14,9 +14,9 @@ name: CI
 
 on:
   push:
-    branches: [main, beta] # CI only runs on main and beta branches. This is to save on minutes and avoid running CI on feature branches that are not yet ready for review.
+    branches: [main, beta, "next-*"]
   pull_request:
-    branches: [main, beta]
+    branches: [main, beta, "next-*"]
   schedule:
     # Mondays 07:23 UTC.
     - cron: "23 7 * * 1"
@@ -269,6 +269,13 @@ jobs:
         env:
           CONV2_ALLOW_STUB_SIDECARS: "1"
         run: npx tauri build --no-bundle
+      - name: Verify the E2E hook is absent from the production bundle
+        shell: bash
+        run: |
+          if grep -rq "__CONV2_E2E__" dist; then
+            echo "The E2E hook leaked into the production bundle." >&2
+            exit 1
+          fi
       - name: Verify host sidecars and smoke binary
         shell: bash
         run: |

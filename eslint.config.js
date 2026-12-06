@@ -59,8 +59,7 @@ export default [
     },
   },
   {
-    // src/main is the retired Electron main process, kept as reference only;
-    // it is outside the tsconfig project (see tsconfig.json exclude).
-    ignores: ['dist/**', 'node_modules/**', 'src-tauri/**', 'public/**', 'src/main/**'],
+    // Generated bundles and vendored sources are outside the project config.
+    ignores: ['dist/**', 'node_modules/**', 'src-tauri/**', 'public/**'],
   },
 ];

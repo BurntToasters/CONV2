@@ -79,6 +79,30 @@
       "allowedSkips": []
     },
     {
+      "name": "gpu-fallback",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "drag-drop",
+      "feature": "ui",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "wizard-theme-resize",
+      "feature": "ui",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "accessibility-surfaces",
+      "feature": "ui",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
       "name": "settings-patch",
       "feature": "settings",
       "owner": "main",

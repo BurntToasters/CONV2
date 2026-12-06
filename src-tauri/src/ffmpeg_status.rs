@@ -367,7 +367,10 @@ fn find_mac_fat_slice(path: &Path, arch: &str) -> std::io::Result<Option<(u64, u
         } else {
             u32::from_be_bytes(entry[12..16].try_into().unwrap()) as u64
         };
-        return Ok((size > 0 && offset + size <= file_size).then_some((offset, size)));
+        return Ok(
+            (size > 0 && offset.checked_add(size).is_some_and(|end| end <= file_size))
+                .then_some((offset, size)),
+        );
     }
     Ok(None)
 }
@@ -1534,8 +1537,8 @@ mod tests {
             return; // sidecars not prepared on this target
         };
         if stub {
-            // TODO: sidecars are stubs; checksum parity is exercised on
-            // machines that prepared real binaries.
+            // Development stubs: checksum parity runs where real binaries
+            // were prepared.
             return;
         }
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

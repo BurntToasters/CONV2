@@ -20,6 +20,7 @@
             "core:window:allow-theme",
             "core:event:allow-emit",
             "allow-e2e-emit-stale-conversion-events",
+            "allow-e2e-emit-drag-drop",
             "allow-e2e-cancel-close-request",
             "allow-e2e-configure-updater",
             "allow-e2e-updater-probe",

@@ -523,6 +523,15 @@ function targetIsPresent({ platform, arch }) {
 // ─── Main ────────────────────────────────────────────────────────────────────
 
 async function main() {
+  if (allowUnverified && process.env.CONV2_ACK_UNVERIFIED_FFMPEG !== "1") {
+    console.error(
+      "\nError: --allow-unverified installs a payload that does not match the recorded SHA-256 manifest.",
+    );
+    console.error(
+      "Review the extracted binaries, then rerun with CONV2_ACK_UNVERIFIED_FFMPEG=1.",
+    );
+    process.exit(1);
+  }
   // --missing-only: fetch only targets whose ffmpeg/ffprobe are absent. Used
   // by workspace:bootstrap and ffmpeg:ensure so machines self-provision;
   // present binaries are left alone and still verified by ffmpeg:check.

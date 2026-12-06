@@ -119,6 +119,88 @@ export const elements = {
     'webpBestCompressionMaxDimension'
   ),
   webpBestCompressionQuality: getRequiredElement<HTMLInputElement>('webpBestCompressionQuality'),
+  av1BestQualityQuality: getRequiredElement<HTMLInputElement>('av1BestQualityQuality'),
+  av1BestQualityCpuPreset: getRequiredElement<HTMLInputElement>('av1BestQualityCpuPreset'),
+  av1BestQualityAudioBitrateKbps: getRequiredElement<HTMLInputElement>(
+    'av1BestQualityAudioBitrateKbps'
+  ),
+  av1QualityQuality: getRequiredElement<HTMLInputElement>('av1QualityQuality'),
+  av1QualityCpuPreset: getRequiredElement<HTMLInputElement>('av1QualityCpuPreset'),
+  av1QualityAudioBitrateKbps: getRequiredElement<HTMLInputElement>('av1QualityAudioBitrateKbps'),
+  av1BalancedQuality: getRequiredElement<HTMLInputElement>('av1BalancedQuality'),
+  av1BalancedCpuPreset: getRequiredElement<HTMLInputElement>('av1BalancedCpuPreset'),
+  av1BalancedAudioBitrateKbps: getRequiredElement<HTMLInputElement>('av1BalancedAudioBitrateKbps'),
+  av1BestCompressionQuality: getRequiredElement<HTMLInputElement>('av1BestCompressionQuality'),
+  av1BestCompressionCpuPreset: getRequiredElement<HTMLInputElement>('av1BestCompressionCpuPreset'),
+  av1BestCompressionAudioBitrateKbps: getRequiredElement<HTMLInputElement>(
+    'av1BestCompressionAudioBitrateKbps'
+  ),
+  av1CompressionQuality: getRequiredElement<HTMLInputElement>('av1CompressionQuality'),
+  av1CompressionCpuPreset: getRequiredElement<HTMLInputElement>('av1CompressionCpuPreset'),
+  av1CompressionAudioBitrateKbps: getRequiredElement<HTMLInputElement>(
+    'av1CompressionAudioBitrateKbps'
+  ),
+  h264FastQuality: getRequiredElement<HTMLInputElement>('h264FastQuality'),
+  h264FastPreset: getRequiredElement<HTMLSelectElement>('h264FastPreset'),
+  h264FastAudioBitrateKbps: getRequiredElement<HTMLInputElement>('h264FastAudioBitrateKbps'),
+  h264QualityQuality: getRequiredElement<HTMLInputElement>('h264QualityQuality'),
+  h264QualityPreset: getRequiredElement<HTMLSelectElement>('h264QualityPreset'),
+  h264QualityAudioBitrateKbps: getRequiredElement<HTMLInputElement>('h264QualityAudioBitrateKbps'),
+  h265BestQualityQuality: getRequiredElement<HTMLInputElement>('h265BestQualityQuality'),
+  h265BestQualityPreset: getRequiredElement<HTMLSelectElement>('h265BestQualityPreset'),
+  h265BestQualityAudioBitrateKbps: getRequiredElement<HTMLInputElement>(
+    'h265BestQualityAudioBitrateKbps'
+  ),
+  h265BestQualityUseAdvancedParams: getRequiredElement<HTMLInputElement>(
+    'h265BestQualityUseAdvancedParams'
+  ),
+  h265QualityQuality: getRequiredElement<HTMLInputElement>('h265QualityQuality'),
+  h265QualityPreset: getRequiredElement<HTMLSelectElement>('h265QualityPreset'),
+  h265QualityAudioBitrateKbps: getRequiredElement<HTMLInputElement>('h265QualityAudioBitrateKbps'),
+  h265QualityUseAdvancedParams: getRequiredElement<HTMLInputElement>(
+    'h265QualityUseAdvancedParams'
+  ),
+  h265BalancedQuality: getRequiredElement<HTMLInputElement>('h265BalancedQuality'),
+  h265BalancedPreset: getRequiredElement<HTMLSelectElement>('h265BalancedPreset'),
+  h265BalancedAudioBitrateKbps: getRequiredElement<HTMLInputElement>(
+    'h265BalancedAudioBitrateKbps'
+  ),
+  h265BalancedUseAdvancedParams: getRequiredElement<HTMLInputElement>(
+    'h265BalancedUseAdvancedParams'
+  ),
+  h265BestCompressionQuality: getRequiredElement<HTMLInputElement>('h265BestCompressionQuality'),
+  h265BestCompressionPreset: getRequiredElement<HTMLSelectElement>('h265BestCompressionPreset'),
+  h265BestCompressionAudioBitrateKbps: getRequiredElement<HTMLInputElement>(
+    'h265BestCompressionAudioBitrateKbps'
+  ),
+  h265BestCompressionUseAdvancedParams: getRequiredElement<HTMLInputElement>(
+    'h265BestCompressionUseAdvancedParams'
+  ),
+  aviBestQualityCodec: getRequiredElement<HTMLSelectElement>('aviBestQualityCodec'),
+  aviBestQualityQuality: getRequiredElement<HTMLInputElement>('aviBestQualityQuality'),
+  aviBestQualityPreset: getRequiredElement<HTMLSelectElement>('aviBestQualityPreset'),
+  aviBestQualityAudioBitrateKbps: getRequiredElement<HTMLSelectElement>(
+    'aviBestQualityAudioBitrateKbps'
+  ),
+  aviBestQualityUseAdvancedParams: getRequiredElement<HTMLInputElement>(
+    'aviBestQualityUseAdvancedParams'
+  ),
+  aviBestCompressionCodec: getRequiredElement<HTMLSelectElement>('aviBestCompressionCodec'),
+  aviBestCompressionQuality: getRequiredElement<HTMLInputElement>('aviBestCompressionQuality'),
+  aviBestCompressionPreset: getRequiredElement<HTMLSelectElement>('aviBestCompressionPreset'),
+  aviBestCompressionAudioBitrateKbps: getRequiredElement<HTMLSelectElement>(
+    'aviBestCompressionAudioBitrateKbps'
+  ),
+  aviBestCompressionUseAdvancedParams: getRequiredElement<HTMLInputElement>(
+    'aviBestCompressionUseAdvancedParams'
+  ),
+  aviBalancedCodec: getRequiredElement<HTMLSelectElement>('aviBalancedCodec'),
+  aviBalancedQuality: getRequiredElement<HTMLInputElement>('aviBalancedQuality'),
+  aviBalancedPreset: getRequiredElement<HTMLSelectElement>('aviBalancedPreset'),
+  aviBalancedAudioBitrateKbps: getRequiredElement<HTMLSelectElement>('aviBalancedAudioBitrateKbps'),
+  aviBalancedUseAdvancedParams: getRequiredElement<HTMLInputElement>(
+    'aviBalancedUseAdvancedParams'
+  ),
   closeSettings: getRequiredElement<HTMLButtonElement>('closeSettings'),
   outputDirBtn: getRequiredElement<HTMLButtonElement>('outputDirBtn'),
   outputDirResetBtn: getRequiredElement<HTMLButtonElement>('outputDirResetBtn'),

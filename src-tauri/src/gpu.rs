@@ -23,6 +23,10 @@ use std::time::Duration;
 
 const HW_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 const ENCODER_LIST_TIMEOUT: Duration = Duration::from_secs(15);
+/// Whole-payload probe budget. Each probe has an 8 s timeout and rows run per
+/// codec; without a budget a machine where every vendor times out holds the
+/// GPU panel for minutes.
+const GPU_PROBE_BUDGET: Duration = Duration::from_secs(25);
 /// v1's DEFAULT_TTL_MS: 7 days.
 const HW_CACHE_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const HW_CACHE_FILE: &str = "gpu-probe-cache.json";
@@ -555,6 +559,9 @@ struct ProbeContext {
     encoders: Option<Arc<BTreeSet<String>>>,
     /// Batch probes are cancellable; panel probes are not.
     batch: bool,
+    /// Whole-payload deadline so one stuck vendor cannot hold the panel for
+    /// minutes across codecs.
+    deadline: std::time::Instant,
 }
 
 /// v1's probeHwEncoderAvailable: memory cache, disk store, listing check,
@@ -596,6 +603,10 @@ fn probe_hw_encoder_available(ctx: &ProbeContext, encoder: &str, options: &HwPro
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(memory_key, false);
+        return false;
+    }
+    if std::time::Instant::now() >= ctx.deadline {
+        // Do not cache: this is a budget verdict, not an encoder verdict.
         return false;
     }
     let args = build_hw_probe_args(encoder, options, node_platform());
@@ -979,6 +990,7 @@ fn probe_context(batch: bool) -> ProbeContext {
         identity,
         encoders,
         batch,
+        deadline: std::time::Instant::now() + GPU_PROBE_BUDGET,
     }
 }
 
@@ -2054,6 +2066,7 @@ mod tests {
             identity: ffmpeg_identity(None),
             encoders: Some(Arc::new(BTreeSet::new())),
             batch: false,
+            deadline: std::time::Instant::now() + GPU_PROBE_BUDGET,
         };
         assert!(!probe_hw_encoder_available(
             &ctx,

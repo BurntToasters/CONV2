@@ -50,6 +50,7 @@ fn path_token() -> &'static Regex {
     })
 }
 
+#[derive(Clone, Copy)]
 enum RuleMessage {
     Fixed(&'static str),
     Encoder,
@@ -113,6 +114,22 @@ const RULES: &[Rule] = &[
     },
 ];
 
+/// The rule table compiled once; failure classification runs on the queue
+/// thread, so recompiling nine regexes per failure is wasted work.
+fn compiled_rules() -> &'static [(Regex, RuleMessage)] {
+    static COMPILED: OnceLock<Vec<(Regex, RuleMessage)>> = OnceLock::new();
+    COMPILED.get_or_init(|| {
+        RULES
+            .iter()
+            .filter_map(|rule| {
+                Regex::new(rule.test)
+                    .ok()
+                    .map(|regex| (regex, rule.message))
+            })
+            .collect()
+    })
+}
+
 fn meaningful_lines(stderr: &str) -> Vec<&str> {
     stderr
         .split('\n')
@@ -134,14 +151,11 @@ fn clean_line(line: &str) -> String {
 /// One actionable sentence for an FFmpeg failure.
 pub fn describe(stderr: Option<&str>) -> String {
     let text = stderr.unwrap_or("");
-    for rule in RULES {
-        let Ok(regex) = Regex::new(rule.test) else {
-            continue;
-        };
+    for (regex, message) in compiled_rules() {
         let Some(captures) = regex.captures(text) else {
             continue;
         };
-        return match rule.message {
+        return match *message {
             RuleMessage::Fixed(message) => message.to_string(),
             RuleMessage::Encoder => format!(
                 "This FFmpeg build does not include the {} encoder needed for this preset.",

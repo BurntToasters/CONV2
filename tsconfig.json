@@ -14,8 +14,9 @@
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
     "noUncheckedIndexedAccess": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src", "vite.config.ts", "vitest.config.ts"],
-  "exclude": ["src/main"]
+  "include": ["src", "vite.config.ts", "vitest.config.ts"]
 }

@@ -325,15 +325,17 @@ pub async fn start_conversion_queue(
         Err(error) => return ipc::from_error(error),
     };
     match validate_and_claim(&request) {
-        Validation::Reject(snapshot) => {
-            app_state::emit("conversion-queue-updated", snapshot.clone());
-            ipc::ok(snapshot)
-        }
+        Validation::Reject(snapshot) => ipc::ok(snapshot),
         Validation::Run(request) => {
             let run = lock_state().run;
             match tauri::async_runtime::spawn_blocking(move || run_queue(run, request)).await {
                 Ok(snapshot) => ipc::ok(snapshot),
-                Err(error) => ipc::err(INTERNAL_ERROR, error.to_string()),
+                Err(error) => {
+                    // The closure never ran (or panicked before its guard reset
+                    // the slot), so release the claim the validation took.
+                    drop(RunGuard { run });
+                    ipc::err(INTERNAL_ERROR, error.to_string())
+                }
             }
         }
     }

@@ -146,6 +146,21 @@ fn e2e_emit_stale_conversion_events(
 
 #[cfg(feature = "e2e")]
 #[tauri::command]
+fn e2e_emit_drag_drop(window: tauri::WebviewWindow, paths: Vec<String>) -> Result<(), String> {
+    if window.label() != app_state::MAIN_WINDOW {
+        return Err("Only the main window may emit an E2E drag-drop event.".into());
+    }
+    // Same shape wry emits: the renderer's onDragDropEvent listener reads
+    // paths and position from the payload.
+    app_state::emit(
+        "tauri://drag-drop",
+        serde_json::json!({ "paths": paths, "position": { "x": 0.0, "y": 0.0 } }),
+    );
+    Ok(())
+}
+
+#[cfg(feature = "e2e")]
+#[tauri::command]
 fn e2e_updater_install_probe(window: tauri::WebviewWindow) -> Result<(), String> {
     if window.label() != app_state::MAIN_WINDOW {
         return Err("Only the main window may run the E2E updater install probe.".into());
@@ -260,6 +275,7 @@ fn main() {
     let invoke_handler: Box<tauri::ipc::InvokeHandler<tauri::Wry>> =
         Box::new(generate_app_handler![
             e2e_emit_stale_conversion_events,
+            e2e_emit_drag_drop,
             e2e_updater_install_probe,
             updater::e2e_configure_updater,
             updater::e2e_updater_probe,

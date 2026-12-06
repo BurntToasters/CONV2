@@ -1,3 +1,5 @@
+import { setupRovingRadioGroup } from './radioGroup.js';
+
 export const SETUP_WIZARD_STEP_COUNT = 10;
 
 type GPUMode = 'auto' | 'manual';
@@ -257,12 +259,18 @@ const syncWizardControlsFromSettings = (): void => {
 
   scope.querySelectorAll<HTMLButtonElement>('.wizard-theme-option').forEach((btn) => {
     const theme = btn.dataset.theme as ThemePreference | undefined;
-    btn.classList.toggle('active', theme === settings.theme);
+    const active = theme === settings.theme;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    btn.tabIndex = active ? 0 : -1;
   });
 
   scope.querySelectorAll<HTMLButtonElement>('.wizard-style-option').forEach((btn) => {
     const style = btn.dataset.style;
-    btn.classList.toggle('active', style === settings.interfaceStyle);
+    const active = style === settings.interfaceStyle;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', active ? 'true' : 'false');
+    btn.tabIndex = active ? 0 : -1;
   });
 
   const gpuAuto = scope.querySelector<HTMLInputElement>('#wizardGpuModeAuto');
@@ -426,6 +434,9 @@ const bindWizardControls = (): void => {
   if (!deps || !overlay) {
     return;
   }
+
+  setupRovingRadioGroup(Array.from(overlay.querySelectorAll<HTMLElement>('.wizard-theme-option')));
+  setupRovingRadioGroup(Array.from(overlay.querySelectorAll<HTMLElement>('.wizard-style-option')));
 
   overlay.querySelectorAll<HTMLButtonElement>('.wizard-theme-option').forEach((btn) => {
     btn.addEventListener('click', () => {

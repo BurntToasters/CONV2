@@ -1264,22 +1264,40 @@ fn is_packaged() -> bool {
         Ok(path) => path.to_string_lossy().to_string(),
         Err(_) => return false,
     };
-
-    #[cfg(windows)]
-    {
-        let lower = exe.to_lowercase();
-        !(lower.contains("\\target\\debug\\") || lower.contains("\\target\\release\\"))
-    }
+    let exe = exe.to_lowercase();
 
     #[cfg(target_os = "macos")]
     {
-        exe.contains(".app/Contents/MacOS/")
+        exe.contains(".app/contents/macos/")
     }
 
-    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     {
-        !(exe.contains("/target/debug/") || exe.contains("/target/release/"))
+        #[cfg(windows)]
+        if exe.contains("\\target\\debug\\") || exe.contains("\\target\\release\\") {
+            return false;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if exe.contains("/target/debug/") || exe.contains("/target/release/") {
+            return false;
+        }
+        // Outside a bundle, a real install ships the FFmpeg checksum resource.
+        // A release binary copied elsewhere has no resources next to it, so it
+        // stays a development run instead of polling the live feed.
+        bundled_resource_marker()
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn bundled_resource_marker() -> bool {
+    use tauri::Manager;
+    let Some(app) = app_state::app() else {
+        return false;
+    };
+    app.path()
+        .resource_dir()
+        .ok()
+        .is_some_and(|dir| dir.join("ffmpeg").join("checksums.json").is_file())
 }
 
 /// A Rosetta-translated process requests native Apple Silicon bundles.
@@ -1367,6 +1385,27 @@ fn beta_target() -> String {
     e2e_override(|config| config.beta_target.clone()).unwrap_or_else(compute_beta_target)
 }
 
+/// Configured endpoints that remain valid when `target` is set explicitly.
+/// Skips `{{arch}}`/`{{bundle_type}}` templates because the explicit target
+/// already encodes both.
+fn explicit_target_endpoints(app: &AppHandle, target: &str) -> Option<Vec<url::Url>> {
+    let updater = app.config().plugins.0.get("updater")?;
+    let templates = updater.get("endpoints")?.as_array()?;
+    let mut urls = Vec::new();
+    for template in templates {
+        let Some(template) = template.as_str() else {
+            continue;
+        };
+        if template.contains("{{arch}}") || template.contains("{{bundle_type}}") {
+            continue;
+        }
+        if let Ok(url) = template.replace("{{target}}", target).parse::<url::Url>() {
+            urls.push(url);
+        }
+    }
+    (!urls.is_empty()).then_some(urls)
+}
+
 fn compact_target(beta: bool) -> Option<String> {
     if e2e_override(|config| config.disable_compact.then_some(())).is_some() {
         return None;
@@ -1402,6 +1441,12 @@ fn download_timeout() -> Duration {
 fn build_updater(app: &AppHandle, target: Option<String>) -> Result<Updater, String> {
     let mut builder = app.updater_builder().timeout(check_timeout());
     if let Some(target) = target {
+        // A beta or compact target already carries the architecture, so an
+        // endpoint template that also injects {{arch}} can only 404. Use the
+        // configured templates that need nothing but {{target}}.
+        if let Some(urls) = explicit_target_endpoints(app, &target) {
+            builder = builder.endpoints(urls).map_err(|error| error.to_string())?;
+        }
         builder = builder.target(target);
     }
     // v1 acceptance: strictly newer per updaterPolicy.ts, no downgrades.

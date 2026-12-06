@@ -551,7 +551,6 @@
 .advanced-tier-fields select:focus,
 .gif-tier-fields input:focus,
 .gif-tier-fields select:focus {
-  outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-glow);
 }

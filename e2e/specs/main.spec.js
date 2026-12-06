@@ -1300,6 +1300,356 @@ describe("CONV2 main window", () => {
     record("reload-guard", outcome);
   });
 
+  it("retries a requested GPU encoder on the CPU when it is unavailable", async function () {
+    this.timeout(180_000);
+    // Requesting a vendor that this machine does not have drives the real
+    // support probe and the queue's CPU-retry path. If a real NVIDIA encoder
+    // is present, the first attempt succeeds and no fallback is expected.
+    const capabilities = await api("getGpuCapabilities", "h264");
+    const nvidia = capabilities.matrix.h264?.nvidia;
+    const out = freshOutput("gpu-fallback");
+    const { final, logs } = await runQueue({
+      inputs: ["source.mp4"],
+      presetId: "h264-fast",
+      outputDirectory: out,
+      gpu: "nvidia",
+      showDebugOutput: true,
+    });
+    const item = final.items[0];
+    assert.equal(item.status, "done", item.error ?? "");
+    assert.ok(item.outputPath && fs.existsSync(item.outputPath));
+    const media = probe(item.outputPath);
+    assert.equal(
+      media.streams.find((stream) => stream.codec_type === "video")?.codec_name,
+      "h264",
+    );
+    if (nvidia?.available) {
+      assert.notEqual(
+        item.usedCpuFallback,
+        true,
+        "a real NVENC path needs no retry",
+      );
+    } else {
+      assert.equal(item.usedCpuFallback, true, "the queue retried on the CPU");
+      assert.ok(
+        logs.some((line) => line.includes("[GPU fallback]")),
+        "the fallback is reported in the debug log",
+      );
+    }
+    record("gpu-fallback", {
+      nvidiaAvailable: Boolean(nvidia?.available),
+      usedCpuFallback: Boolean(item.usedCpuFallback),
+    });
+  });
+
+  it("accepts a native drag-drop event", async () => {
+    await browser.execute(
+      async (paths) => {
+        await window.__TAURI__.core.invoke("e2e_emit_drag_drop", { paths });
+      },
+      [FILES["source.mp4"]],
+    );
+    await browser.waitUntil(
+      async () =>
+        (await $$(".selected-file-item .selected-file-name")).length === 1,
+      {
+        timeout: 10_000,
+        timeoutMsg: "the dropped file never reached the selection list",
+      },
+    );
+    assert.equal(
+      await $(".selected-file-item .selected-file-name").getText(),
+      "source.mp4",
+    );
+    await $("#clearSelectedFilesBtn").click();
+    record("drag-drop");
+  });
+
+  it("runs the setup tour, switches themes, and fits a narrow window", async function () {
+    this.timeout(180_000);
+    // Theme and UI style through the real controls, not by setting attributes.
+    await browser.execute(() => document.getElementById("settingsBtn").focus());
+    await $("#settingsBtn").click();
+    await $("#settingsModal").waitForDisplayed();
+    await $('.theme-option[data-theme="light"]').click();
+    await browser.waitUntil(
+      async () => (await api("getSettings")).theme === "light",
+      {
+        timeout: 10_000,
+        timeoutMsg: "the theme change never persisted",
+      },
+    );
+    await $('.theme-option[data-style="flat"]').click();
+    await browser.waitUntil(
+      async () =>
+        (await browser.execute(
+          () => document.documentElement.dataset.uiStyle,
+        )) === "flat",
+      { timeout: 10_000, timeoutMsg: "the flat UI style never applied" },
+    );
+
+    // Replay the tour and step through every presentation, including spotlight.
+    await $("#replaySetupWizardBtn").click();
+    await $("#setupWizardModal").waitForDisplayed({ timeout: 10_000 });
+    const stepLabel = async () =>
+      (await $("#setupWizardStepLabel").getText()).trim();
+    const nextStep = async (step) => {
+      await $("#setupWizardNextBtn").click();
+      await browser.waitUntil(
+        async () => (await stepLabel()) === `Step ${step} of 10`,
+        {
+          timeout: 10_000,
+          timeoutMsg: `the tour did not reach step ${step}`,
+        },
+      );
+    };
+    // Step 1 theme options must expose the persisted selection.
+    assert.equal(
+      await $('.wizard-theme-option[data-theme="light"]').getAttribute(
+        "aria-checked",
+      ),
+      "true",
+    );
+    assert.equal(
+      await $('.wizard-style-option[data-style="flat"]').getAttribute(
+        "aria-checked",
+      ),
+      "true",
+    );
+    await nextStep(2);
+    await nextStep(3);
+    await nextStep(4);
+    await nextStep(5);
+    await nextStep(6);
+    // Step 7 is a spotlight step over the drop zone.
+    await nextStep(7);
+    await browser.waitUntil(
+      async () =>
+        (await browser.execute(() =>
+          document
+            .getElementById("setupWizardModal")
+            .classList.contains("spotlight-mode"),
+        )) === true,
+      { timeout: 10_000, timeoutMsg: "the tour never entered spotlight mode" },
+    );
+    await browser.keys("Escape");
+    await $("#setupWizardModal").waitForDisplayed({ reverse: true });
+    assert.equal((await api("getSettings")).setupWizardCompleted, true);
+
+    // 640x560 is above the configured 600x500 minimum but narrower than the
+    // two-column layout threshold; nothing may overflow horizontally.
+    await browser.execute(async () => {
+      const { getCurrentWindow, LogicalSize } = window.__TAURI__.window;
+      await getCurrentWindow().setSize(new LogicalSize(640, 560));
+    });
+    await browser.pause(400);
+    assert.equal(
+      await browser.execute(
+        () => document.documentElement.scrollWidth <= window.innerWidth + 1,
+      ),
+      true,
+      "the narrow window overflows horizontally",
+    );
+    assert.equal(await $("#convertBtn").isDisplayed(), true);
+    assert.equal(await $("#presetPanelToggle").isDisplayed(), true);
+    await browser.execute(async () => {
+      const { getCurrentWindow, LogicalSize } = window.__TAURI__.window;
+      await getCurrentWindow().setSize(new LogicalSize(960, 640));
+    });
+    await browser.pause(400);
+
+    // Restore the baseline appearance through the same controls.
+    await $("#settingsBtn").click();
+    await $("#settingsModal").waitForDisplayed();
+    await $('.theme-option[data-theme="dark"]').click();
+    await $('.theme-option[data-style="glass"]').click();
+    await browser.keys("Escape");
+    await $("#settingsModal").waitForDisplayed({ reverse: true });
+    record("wizard-theme-resize");
+  });
+
+  it("passes axe checks on the settings, tour, dialogs, and both UI styles", async function () {
+    this.timeout(300_000);
+    await browser.execute(AXE_SOURCE);
+    const surfaces = [];
+    const runAxe = async (name) => {
+      const encoded = await browser.executeAsync((done) => {
+        window.axe
+          .run(document, {
+            runOnly: {
+              type: "tag",
+              values: [
+                "wcag2a",
+                "wcag2aa",
+                "wcag21aa",
+                "wcag22aa",
+                "best-practice",
+              ],
+            },
+          })
+          .then((result) =>
+            done(
+              JSON.stringify(
+                result.violations.map((violation) => ({
+                  id: violation.id,
+                  impact: violation.impact,
+                  nodes: violation.nodes
+                    .slice(0, 5)
+                    .map((node) => node.target.join(" ")),
+                })),
+              ).replace(
+                /[\u0080-\uffff]/g,
+                (char) =>
+                  `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+              ),
+            ),
+          );
+      });
+      surfaces.push({ name, violations: JSON.parse(encoded) });
+    };
+    const closeSettings = async () => {
+      if (await $("#settingsModal").isDisplayed()) {
+        await browser.keys("Escape");
+        await $("#settingsModal").waitForDisplayed({ reverse: true });
+      }
+    };
+
+    await helper("stubInputFiles", [FILES["source.mp4"]]);
+    await $("#browseFilesBtn").click();
+    await $("#convertBtn").waitForEnabled({ timeout: 10_000 });
+
+    for (const style of ["glass", "flat"]) {
+      await browser.execute((value) => {
+        document.documentElement.setAttribute("data-ui-style", value);
+      }, style);
+      for (const theme of [
+        "dark",
+        "light",
+        "midnight-blue",
+        "high-contrast-dark",
+      ]) {
+        await browser.execute((value) => {
+          document.documentElement.setAttribute("data-theme", value);
+        }, theme);
+        await waitForAnimationsToSettle();
+        await runAxe(`main/${style}/${theme}`);
+
+        // The full settings sweep runs in dark only; every theme still checks
+        // the general panel, where color contrast lives.
+        await browser.execute(() =>
+          document.getElementById("settingsBtn").focus(),
+        );
+        await $("#settingsBtn").click();
+        await $("#settingsModal").waitForDisplayed();
+        await waitForAnimationsToSettle();
+        await runAxe(`settings-general/${style}/${theme}`);
+        if (theme === "dark") {
+          await $("#settingsAdvancedFormatsTab").click();
+          await browser.pause(100);
+          await runAxe(`settings-gif/${style}/${theme}`);
+          for (const tab of [
+            "#formatTabAv1",
+            "#formatTabH264",
+            "#formatTabH265",
+            "#formatTabAvi",
+          ]) {
+            await $(tab).click();
+            await browser.pause(100);
+            await runAxe(`settings-${tab.slice(1)}/${style}/${theme}`);
+          }
+          await $("#settingsDebugTab").click();
+          await browser.pause(100);
+          await runAxe(`settings-debug/${style}/${theme}`);
+          if (!(await $("#debugOutputCheck").isSelected())) {
+            await $("label:has(#debugOutputCheck)").click();
+          }
+          await helper("deliverMenuAction", { action: "show-logs" });
+          await $("#logsModal").waitForDisplayed({ timeout: 5_000 });
+          await waitForAnimationsToSettle();
+          await runAxe(`logs/${style}/${theme}`);
+          await browser.keys("Escape");
+          await $("#logsModal").waitForDisplayed({ reverse: true });
+          await $("#viewCreditsBtn").click();
+          await $("#creditsModal").waitForDisplayed({ timeout: 5_000 });
+          await waitForAnimationsToSettle();
+          await runAxe(`credits/${style}/${theme}`);
+          await $("#closeCredits").click();
+          await $("#creditsModal").waitForDisplayed({ reverse: true });
+        }
+        await closeSettings();
+      }
+    }
+
+    // Dynamic confirm dialog (trash-originals prompt) and the tour surfaces.
+    await browser.execute(() => document.getElementById("settingsBtn").focus());
+    await $("#settingsBtn").click();
+    await $("#settingsModal").waitForDisplayed();
+    await $("label:has(#moveOriginalToTrashOnSuccessCheck)").click();
+    await $("#dynamicModal").waitForDisplayed({ timeout: 5_000 });
+    await waitForAnimationsToSettle();
+    await runAxe("dynamic-modal/glass/dark");
+    await $("#modalCancel").click();
+    await $("#dynamicModal").waitForDisplayed({ reverse: true });
+    await $("#replaySetupWizardBtn").click();
+    await $("#setupWizardModal").waitForDisplayed({ timeout: 10_000 });
+    await waitForAnimationsToSettle();
+    await runAxe("wizard-step-1/glass/dark");
+    const stepLabel = async () =>
+      (await $("#setupWizardStepLabel").getText()).trim();
+    const nextStep = async (step) => {
+      await $("#setupWizardNextBtn").click();
+      await browser.waitUntil(
+        async () => (await stepLabel()) === `Step ${step} of 10`,
+        {
+          timeout: 10_000,
+          timeoutMsg: `the tour did not reach step ${step}`,
+        },
+      );
+    };
+    await nextStep(2);
+    await waitForAnimationsToSettle();
+    await runAxe("wizard-step-2/glass/dark");
+    await nextStep(3);
+    await nextStep(4);
+    await nextStep(5);
+    await waitForAnimationsToSettle();
+    await runAxe("wizard-step-5/glass/dark");
+    await nextStep(6);
+    await nextStep(7);
+    await browser.waitUntil(
+      async () =>
+        (await browser.execute(() =>
+          document
+            .getElementById("setupWizardModal")
+            .classList.contains("spotlight-mode"),
+        )) === true,
+      { timeout: 10_000 },
+    );
+    await waitForAnimationsToSettle();
+    await runAxe("wizard-spotlight/glass/dark");
+    await browser.keys("Escape");
+    await $("#setupWizardModal").waitForDisplayed({ reverse: true });
+
+    await browser.execute(() => {
+      document.documentElement.setAttribute("data-theme", "dark");
+      document.documentElement.setAttribute("data-ui-style", "glass");
+    });
+    await $("#clearSelectedFilesBtn").click();
+
+    const failing = surfaces.filter((surface) => surface.violations.length > 0);
+    assert.deepEqual(
+      failing,
+      [],
+      `axe violations:\n${JSON.stringify(failing, null, 1)}`,
+    );
+    record("accessibility-surfaces", {
+      surfaces: surfaces.map((surface) => ({
+        name: surface.name,
+        violations: surface.violations.length,
+      })),
+    });
+  });
+
   it("flushes a pending settings save before the main window closes", async () => {
     const before = readSettingsFile();
     const target = !before.removeSpacesFromFilenames;

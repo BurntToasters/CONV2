@@ -315,7 +315,7 @@
         </div>
 
         <!-- Outside #progressContainer so results stay visible after a run ends. -->
-        <div class="conversion-queue" id="conversionQueue" hidden>
+        <div class="conversion-queue" id="conversionQueue" aria-label="Conversion queue" hidden>
           <div class="conversion-queue-header">
             <span>Queue</span>
             <button
@@ -534,14 +534,16 @@
               <div
                 class="theme-swatch-gallery"
                 id="customThemeGallery"
-                role="listbox"
+                role="radiogroup"
                 aria-label="Custom themes"
               >
                 <button
                   type="button"
                   class="theme-swatch"
                   data-custom-theme="midnight-blue"
-                  role="option"
+                  role="radio"
+                  aria-checked="false"
+                  tabindex="-1"
                   title="Midnight Blue"
                 >
                   <span
@@ -554,7 +556,9 @@
                   type="button"
                   class="theme-swatch"
                   data-custom-theme="high-contrast-dark"
-                  role="option"
+                  role="radio"
+                  aria-checked="false"
+                  tabindex="-1"
                   title="High Contrast Dark"
                 >
                   <span
@@ -731,9 +735,9 @@
             </div>
 
             <div class="settings-row settings-row-last-in-group" id="updateChannelSetting">
-              <span class="settings-label">Channel</span>
+              <span class="settings-label" id="updateChannelSettingLabel">Channel</span>
               <div class="settings-inline">
-                <select id="updateChannelSelect">
+                <select id="updateChannelSelect" aria-labelledby="updateChannelSettingLabel">
                   <option value="auto">Auto (follows version)</option>
                   <option value="stable">Stable</option>
                   <option value="beta">Beta</option>
@@ -2107,28 +2111,74 @@
             <p class="setup-wizard-lead">Pick a theme and interface style.</p>
             <div class="setup-wizard-field">
               <span class="settings-label">Theme</span>
-              <div class="theme-switcher setup-wizard-theme-switcher">
-                <button class="theme-option wizard-theme-option" data-theme="system" type="button">
+              <div
+                class="theme-switcher setup-wizard-theme-switcher"
+                role="radiogroup"
+                aria-label="Theme"
+              >
+                <button
+                  class="theme-option wizard-theme-option"
+                  data-theme="system"
+                  type="button"
+                  role="radio"
+                  aria-checked="false"
+                  tabindex="-1"
+                >
                   Auto
                 </button>
-                <button class="theme-option wizard-theme-option" data-theme="dark" type="button">
+                <button
+                  class="theme-option wizard-theme-option"
+                  data-theme="dark"
+                  type="button"
+                  role="radio"
+                  aria-checked="false"
+                  tabindex="-1"
+                >
                   Dark
                 </button>
-                <button class="theme-option wizard-theme-option" data-theme="light" type="button">
+                <button
+                  class="theme-option wizard-theme-option"
+                  data-theme="light"
+                  type="button"
+                  role="radio"
+                  aria-checked="false"
+                  tabindex="-1"
+                >
                   Light
                 </button>
-                <button class="theme-option wizard-theme-option" data-theme="custom" type="button">
+                <button
+                  class="theme-option wizard-theme-option"
+                  data-theme="custom"
+                  type="button"
+                  role="radio"
+                  aria-checked="false"
+                  tabindex="-1"
+                >
                   Custom
                 </button>
               </div>
             </div>
             <div class="setup-wizard-field">
               <span class="settings-label">Interface style</span>
-              <div class="theme-switcher">
-                <button class="theme-option wizard-style-option" data-style="glass" type="button">
+              <div class="theme-switcher" role="radiogroup" aria-label="Interface style">
+                <button
+                  class="theme-option wizard-style-option"
+                  data-style="glass"
+                  type="button"
+                  role="radio"
+                  aria-checked="false"
+                  tabindex="-1"
+                >
                   Glow / Glass
                 </button>
-                <button class="theme-option wizard-style-option" data-style="flat" type="button">
+                <button
+                  class="theme-option wizard-style-option"
+                  data-style="flat"
+                  type="button"
+                  role="radio"
+                  aria-checked="false"
+                  tabindex="-1"
+                >
                   Flat UI
                 </button>
               </div>
@@ -2178,16 +2228,24 @@
           <section class="setup-wizard-step" data-wizard-step="4" hidden>
             <p class="setup-wizard-lead">Notifications and power</p>
             <div class="settings-row setup-wizard-toggle-row">
-              <span class="settings-label">Notify when conversion completes</span>
+              <span class="settings-label" id="wizardNotifyLabel"
+                >Notify when conversion completes</span
+              >
               <label class="toggle-switch">
-                <input type="checkbox" id="wizardNotifyCheck" />
+                <input type="checkbox" id="wizardNotifyCheck" aria-labelledby="wizardNotifyLabel" />
                 <span class="toggle-slider"></span>
               </label>
             </div>
             <div class="settings-row setup-wizard-toggle-row">
-              <span class="settings-label">Prevent sleep while converting</span>
+              <span class="settings-label" id="wizardPreventSleepLabel"
+                >Prevent sleep while converting</span
+              >
               <label class="toggle-switch">
-                <input type="checkbox" id="wizardPreventSleepCheck" />
+                <input
+                  type="checkbox"
+                  id="wizardPreventSleepCheck"
+                  aria-labelledby="wizardPreventSleepLabel"
+                />
                 <span class="toggle-slider"></span>
               </label>
             </div>
@@ -2199,8 +2257,8 @@
               Controls which releases you receive when checking for updates.
             </p>
             <div class="settings-row setup-wizard-channel-row">
-              <span class="settings-label">Channel</span>
-              <select id="wizardUpdateChannelSelect">
+              <span class="settings-label" id="wizardUpdateChannelLabel">Channel</span>
+              <select id="wizardUpdateChannelSelect" aria-labelledby="wizardUpdateChannelLabel">
                 <option value="auto">Auto (follows version)</option>
                 <option value="stable">Stable</option>
                 <option value="beta">Beta</option>
@@ -2323,7 +2381,7 @@
         </div>
         <p class="error-details-summary" id="errorDetailsSummary"></p>
         <div class="logs-body">
-          <pre id="errorDetailsContent"></pre>
+          <pre id="errorDetailsContent" tabindex="0" aria-label="Error output"></pre>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-primary btn-sm" id="copyErrorDetailsBtn">
@@ -2346,7 +2404,7 @@
           <button class="modal-close" id="closeLogs" aria-label="Close logs">&times;</button>
         </div>
         <div class="logs-body">
-          <pre id="logsContent"></pre>
+          <pre id="logsContent" tabindex="0" aria-label="FFmpeg log output"></pre>
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary btn-sm" id="clearLogsBtn">

@@ -68,6 +68,7 @@ const COMMANDS_WITH_E2E: &[&str] = &[
     "cancel_update_download",
     "set_update_channel",
     "e2e_emit_stale_conversion_events",
+    "e2e_emit_drag_drop",
     "e2e_cancel_close_request",
     "e2e_configure_updater",
     "e2e_updater_probe",
