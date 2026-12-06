@@ -44,7 +44,7 @@ export type WebpAdvancedSettings = { loopMode: GifLoopMode, tiers: WebpTierColle
 
 export type Av1TierSettings = { quality: number, cpuPreset: number, audioBitrateKbps: number, };
 
-export type Av1TierCollection = { bestQuality: Av1TierSettings, quality: Av1TierSettings, balanced: Av1TierSettings, bestCompression: Av1TierSettings, compression: Av1TierSettings, };
+export type Av1TierCollection = { bestQuality: Av1TierSettings, quality: Av1TierSettings, balanced: Av1TierSettings, bestCompression: Av1TierSettings, compression: Av1TierSettings, compressPreserve: Av1TierSettings, };
 
 export type Av1AdvancedSettings = { tiers: Av1TierCollection, };
 
@@ -56,7 +56,7 @@ export type H264AdvancedSettings = { tiers: H264TierCollection, };
 
 export type H265TierSettings = { quality: number, preset: VideoPreset, audioBitrateKbps: number, useAdvancedParams: boolean, };
 
-export type H265TierCollection = { bestQuality: H265TierSettings, quality: H265TierSettings, balanced: H265TierSettings, bestCompression: H265TierSettings, };
+export type H265TierCollection = { bestQuality: H265TierSettings, quality: H265TierSettings, balanced: H265TierSettings, bestCompression: H265TierSettings, compressPreserve: H265TierSettings, };
 
 export type H265AdvancedSettings = { tiers: H265TierCollection, };
 

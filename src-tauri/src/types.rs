@@ -219,6 +219,7 @@ pub struct Av1TierCollection {
     pub balanced: Av1TierSettings,
     pub best_compression: Av1TierSettings,
     pub compression: Av1TierSettings,
+    pub compress_preserve: Av1TierSettings,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -267,6 +268,7 @@ pub struct H265TierCollection {
     pub quality: H265TierSettings,
     pub balanced: H265TierSettings,
     pub best_compression: H265TierSettings,
+    pub compress_preserve: H265TierSettings,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -421,6 +423,10 @@ pub struct VideoInfo {
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub mapped_audio_codecs: Vec<String>,
+    /// Title of every audio stream, in audio-stream order.
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub audio_titles: Vec<Option<String>>,
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub interlaced: bool,

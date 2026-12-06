@@ -813,6 +813,21 @@ fn convert_one(
             return Outcome::failed(reason);
         }
     }
+    if preset
+        .tier
+        .is_some_and(command_builders::PresetTier::copies_audio)
+    {
+        let Some(info) = video_info.as_ref() else {
+            return Outcome::failed(
+                "Could not read the input's audio tracks, so they cannot be copied safely. The file may be unreadable or corrupt.",
+            );
+        };
+        if let Some(reason) =
+            ffmpeg_args::get_mp4_audio_copy_incompatibility_reason(&info.mapped_audio_codecs)
+        {
+            return Outcome::failed(reason);
+        }
+    }
     if total_duration <= 0.0 {
         match media_info::probe_duration_for_conversion(&input, &|| is_cancelled(run)) {
             Ok(duration) => total_duration = duration,
@@ -856,6 +871,7 @@ fn convert_one(
     let streams = video_info.as_ref().map(|info| SourceStreamInfo {
         subtitle_codecs: info.subtitle_codecs.clone(),
         audio_channels: info.audio_channels.clone(),
+        audio_titles: Some(info.audio_titles.clone()),
     });
     let context = PresetContext {
         advanced_format_settings: Some(&settings.advanced_format_settings),

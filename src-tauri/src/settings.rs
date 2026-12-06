@@ -137,6 +137,8 @@ fn default_av1() -> Av1AdvancedSettings {
             balanced: av1_tier(30, 6, 128),
             best_compression: av1_tier(38, 4, 96),
             compression: av1_tier(44, 8, 96),
+            // Audio is copied, so the bitrate is unused.
+            compress_preserve: av1_tier(22, 5, 128),
         },
     }
 }
@@ -179,6 +181,8 @@ fn default_h265() -> H265AdvancedSettings {
             quality: h265_tier(22, VideoPreset::Slow, 192, false),
             balanced: h265_tier(28, VideoPreset::Medium, 128, false),
             best_compression: h265_tier(32, VideoPreset::Slow, 96, true),
+            // Audio is copied, so the bitrate is unused.
+            compress_preserve: h265_tier(20, VideoPreset::Slow, 128, false),
         },
     }
 }
@@ -478,6 +482,12 @@ fn normalize_av1(value: &Value, fallback: Av1AdvancedSettings) -> Av1AdvancedSet
                 incoming_tiers.get("compression").unwrap_or(&Value::Null),
                 fallback.tiers.compression,
             ),
+            compress_preserve: normalize_av1_tier(
+                incoming_tiers
+                    .get("compressPreserve")
+                    .unwrap_or(&Value::Null),
+                fallback.tiers.compress_preserve,
+            ),
         },
     }
 }
@@ -519,6 +529,12 @@ fn normalize_h265(value: &Value, fallback: H265AdvancedSettings) -> H265Advanced
                     .get("bestCompression")
                     .unwrap_or(&Value::Null),
                 fallback.tiers.best_compression,
+            ),
+            compress_preserve: normalize_h265_tier(
+                incoming_tiers
+                    .get("compressPreserve")
+                    .unwrap_or(&Value::Null),
+                fallback.tiers.compress_preserve,
             ),
         },
     }

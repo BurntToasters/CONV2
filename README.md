@@ -26,7 +26,7 @@
 
 - In-app updates with signed, verified downloads
 - Windows, macOS, and Linux support
-- 28 conversion presets: AV1, H.264, H.265, AVI, GIF, animated WebP, remux, and audio extraction
+- 30 conversion presets: AV1, H.264, H.265, AVI, GIF, animated WebP, remux, and audio extraction
 - Multi-file **batch queue** with per-file status, retry, and cancel
 - Hardware encoding with automatic CPU fallback
 - Advanced per-format quality settings
@@ -86,6 +86,7 @@ Notes:
 ## Stream handling
 
 - **Encoding presets** keep the video track and all audio tracks. Subtitles and attachments are not carried into the output.
+- **Compress & Preserve Quality** (H.265 and AV1) re-encodes only the video and copies every audio track unchanged, with its language and title, into MP4. If a track cannot be stored in MP4 (for example mu-law or TrueHD audio), CONV2 stops before encoding instead of re-encoding it. Premiere Pro may not import AV1.
 - **Animated GIF and WebP presets** (`webp-*` presets are animated WebP) write video only, with no audio or subtitles. They select at most one source frame per preset time interval and preserve gaps in variable-rate footage. The scaler fits the display aspect ratio within the preset dimensions using square pixels.
 - **Remuxing to MKV** copies every stream as-is.
 - **Remuxing to MP4 or WebM** copies video and audio and converts text subtitles to the container's format (`mov_text` for MP4, WebVTT for WebM). Bitmap subtitles (PGS/DVD/DVB) and attachments are left out, because those containers cannot store them.

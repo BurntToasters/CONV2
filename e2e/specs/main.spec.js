@@ -167,6 +167,33 @@ function flagValue(command, flag) {
   return new RegExp(String.raw`\s${flag}\s+(\S+)`).exec(command)?.[1] ?? null;
 }
 
+/** SHA-256 over one audio track's packets; equal hashes mean a bit-exact copy. */
+function audioPacketHash(file, track) {
+  const run = spawnSync(
+    env.CONV2_E2E_FFMPEG,
+    [
+      "-v",
+      "error",
+      "-i",
+      file,
+      "-map",
+      `0:a:${track}`,
+      "-c",
+      "copy",
+      "-f",
+      "hash",
+      "-hash",
+      "sha256",
+      "-",
+    ],
+    { encoding: "utf8", windowsHide: true },
+  );
+  if (run.status !== 0) {
+    throw new Error(`packet hash failed for ${file}: ${run.stderr}`);
+  }
+  return run.stdout.trim();
+}
+
 const DATA_DIR = path.join(env.CONV2_E2E_PROFILE ?? "", "app-data");
 
 const readSettingsFile = () =>
@@ -228,8 +255,8 @@ describe("CONV2 main window", () => {
     assert.equal(ffmpeg.usingBundled, FFMPEG_SOURCE === "bundled");
 
     const presets = await api("getPresets");
-    assert.equal(presets.length, 28, "the v1 preset list has 28 entries");
-    assert.equal(new Set(presets.map((preset) => preset.id)).size, 28);
+    assert.equal(presets.length, 30, "the preset list has 30 entries");
+    assert.equal(new Set(presets.map((preset) => preset.id)).size, 30);
     for (const preset of presets) {
       assert.match(preset.extension, /^[a-z0-9]+$/, preset.id);
     }
@@ -415,7 +442,7 @@ describe("CONV2 main window", () => {
         sha256: sha256File(item.outputPath),
       });
     }
-    assert.equal(rows.length, 28);
+    assert.equal(rows.length, 30);
 
     // Failure mode: WebM cannot hold H.264, so the remux refuses up front and
     // leaves nothing behind.
@@ -745,6 +772,130 @@ describe("CONV2 main window", () => {
       rows.push(facts);
     }
     record("preset-tier-args", { presets: rows });
+  });
+
+  it("copies every audio track unchanged with the compress presets", async function () {
+    // Failure modes: a track re-encoded, dropped, merged or reordered; an
+    // audio filter or bitrate that forces a re-encode; titles or languages
+    // lost in MP4; the preset wired to another tier's CRF or speed.
+    this.timeout(600_000);
+    const advanced = (await api("getSettings")).advancedFormatSettings;
+    const input = FILES["multi-audio.mkv"];
+    const source = probe(input).streams.filter(
+      (stream) => stream.codec_type === "audio",
+    );
+    assert.equal(source.length, 3, "the fixture has three audio tracks");
+    const sourceHashes = source.map((_, index) =>
+      audioPacketHash(input, index),
+    );
+    const cases = [
+      { id: "h265-compress-preserve", format: "h265", video: "hevc" },
+      { id: "av1-compress-preserve", format: "av1", video: "av1" },
+    ];
+    const rows = [];
+    for (const { id, format, video } of cases) {
+      const wanted = advanced[format].tiers.compressPreserve;
+      const out = freshOutput(`audio-copy-${id}`);
+      const { final, logs } = await runQueue(
+        {
+          inputs: ["multi-audio.mkv"],
+          presetId: id,
+          outputDirectory: out,
+          showDebugOutput: true,
+        },
+        { timeout: 300_000 },
+      );
+      const item = final.items[0];
+      assert.equal(item.status, "done", `${id}: ${item.error ?? ""}`);
+      assert.deepEqual(listOutputs(out), [path.basename(item.outputPath)]);
+      assert.ok(item.outputPath.endsWith(".mp4"), `${id} writes MP4`);
+
+      const command = loggedFfmpegCommand(logs);
+      assert.match(command, /\s-c:a\s+copy\s/, `${id} copies audio`);
+      assert.doesNotMatch(command, /\s-af\s/, `${id} has no audio filter`);
+      assert.doesNotMatch(command, /\s-b:a(:\d+)?\s/, `${id} sets no bitrate`);
+      assert.equal(Number(flagValue(command, "-crf")), wanted.quality, id);
+      const preset = format === "av1" ? wanted.cpuPreset : wanted.preset;
+      assert.equal(flagValue(command, "-preset"), String(preset), id);
+
+      const media = probe(item.outputPath);
+      assert.equal(
+        media.streams.find((stream) => stream.codec_type === "video")
+          ?.codec_name,
+        video,
+        `${id} video codec`,
+      );
+      const audio = media.streams.filter(
+        (stream) => stream.codec_type === "audio",
+      );
+      assert.equal(audio.length, source.length, `${id} keeps every track`);
+      const tracks = source.map((want, index) => {
+        const got = audio[index];
+        const label = `${id} track ${index + 1}`;
+        // channel_layout is not compared: MKV and MP4 name 5.1 differently.
+        for (const key of ["codec_name", "channels", "sample_rate"]) {
+          assert.equal(got[key], want[key], `${label} ${key}`);
+        }
+        assert.equal(got.tags?.language, want.tags?.language, `${label} lang`);
+        assert.equal(
+          got.tags?.handler_name,
+          want.tags?.title,
+          `${label} title`,
+        );
+        const outputPacketSha256 = audioPacketHash(item.outputPath, index);
+        assert.equal(
+          outputPacketSha256,
+          sourceHashes[index],
+          `${label} packets are bit-exact`,
+        );
+        return {
+          codec: got.codec_name,
+          title: got.tags?.handler_name,
+          sourcePacketSha256: sourceHashes[index],
+          outputPacketSha256,
+        };
+      });
+      rows.push({
+        id,
+        crf: wanted.quality,
+        preset,
+        bytes: fs.statSync(item.outputPath).size,
+        sha256: sha256File(item.outputPath),
+        tracks,
+      });
+    }
+    record("audio-copy-presets", { input: sha256File(input), presets: rows });
+  });
+
+  it("refuses audio the compress presets cannot copy into MP4", async function () {
+    // Failure modes: a silent re-encode of the mu-law track; FFmpeg started
+    // and left a partial file; a raw muxer error instead of the reason.
+    this.timeout(120_000);
+    const input = FILES["unsupported-audio.mkv"];
+    const rows = [];
+    for (const id of ["h265-compress-preserve", "av1-compress-preserve"]) {
+      const out = freshOutput(`audio-copy-refusal-${id}`);
+      const { final, logs } = await runQueue({
+        inputs: ["unsupported-audio.mkv"],
+        presetId: id,
+        outputDirectory: out,
+        showDebugOutput: true,
+      });
+      const item = final.items[0];
+      assert.equal(item.status, "failed", id);
+      assert.match(
+        item.error ?? "",
+        /Audio track 2 is PCM_MULAW, which cannot be copied into an MP4/,
+        id,
+      );
+      assert.deepEqual(listOutputs(out), [], `${id} writes nothing`);
+      assert.ok(
+        !logs.some((line) => line.includes("Running command: ffmpeg")),
+        `${id} never starts FFmpeg`,
+      );
+      rows.push({ id, error: item.error });
+    }
+    record("audio-copy-refusal", { input: sha256File(input), presets: rows });
   });
 
   it("merges, validates, persists and resets settings", async () => {

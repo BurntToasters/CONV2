@@ -121,6 +121,29 @@ fn is_attached_pic(stream: &Value) -> bool {
         == Some(1)
 }
 
+/// A track title from its tags: MKV `title`, else MP4 `name` or a
+/// non-default `handler_name`. Keys match case-insensitively.
+fn audio_title(stream: &Value) -> Option<String> {
+    let tags = stream.get("tags")?.as_object()?;
+    let tag = |key: &str| {
+        tags.iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            .and_then(|(_, value)| value.as_str())
+            .map(|value| {
+                value
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect::<String>()
+            })
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    tag("title").or_else(|| tag("name")).or_else(|| {
+        // Muxers write a generic handler name such as "SoundHandler".
+        tag("handler_name").filter(|value| !value.to_ascii_lowercase().contains("handler"))
+    })
+}
+
 /// v1 getVideoInfo's projection of the ffprobe JSON.
 pub fn parse_video_info(json: &str) -> Option<VideoInfo> {
     let parsed: Value = serde_json::from_str(json).ok()?;
@@ -184,6 +207,11 @@ pub fn parse_video_info(json: &str) -> Option<VideoInfo> {
             .iter()
             .filter(|s| stream_codec_type(s) == Some("audio"))
             .map(|s| pick_string(s.get("codec_name")).unwrap_or_else(|| "unknown".into()))
+            .collect(),
+        audio_titles: streams
+            .iter()
+            .filter(|s| stream_codec_type(s) == Some("audio"))
+            .map(audio_title)
             .collect(),
         interlaced: matches!(
             video

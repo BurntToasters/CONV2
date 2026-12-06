@@ -1482,6 +1482,34 @@
                     </label>
                   </div>
                 </div>
+
+                <div class="advanced-tier-card">
+                  <h4>Compress &amp; Preserve Quality</h4>
+                  <div class="advanced-tier-fields">
+                    <label>
+                      Quality (CRF/CQ)
+                      <input
+                        type="number"
+                        id="av1CompressPreserveQuality"
+                        min="1"
+                        max="63"
+                        class="advanced-control"
+                      />
+                    </label>
+                    <label>
+                      CPU Preset (0-13)
+                      <input
+                        type="number"
+                        id="av1CompressPreserveCpuPreset"
+                        min="0"
+                        max="13"
+                        class="advanced-control"
+                      />
+                    </label>
+                  </div>
+                  <p class="settings-hint">Audio: every track is copied unchanged.</p>
+                  <input type="hidden" id="av1CompressPreserveAudioBitrateKbps" />
+                </div>
               </div>
             </div>
 
@@ -1793,6 +1821,47 @@
                       Use Advanced x265 Params
                     </label>
                   </div>
+                </div>
+
+                <div class="advanced-tier-card">
+                  <h4>Compress &amp; Preserve Quality</h4>
+                  <div class="advanced-tier-fields">
+                    <label>
+                      Quality (CRF/CQ)
+                      <input
+                        type="number"
+                        id="h265CompressPreserveQuality"
+                        min="1"
+                        max="51"
+                        class="advanced-control"
+                      />
+                    </label>
+                    <label>
+                      Preset
+                      <select id="h265CompressPreservePreset" class="advanced-control">
+                        <option value="ultrafast">ultrafast</option>
+                        <option value="superfast">superfast</option>
+                        <option value="veryfast">veryfast</option>
+                        <option value="faster">faster</option>
+                        <option value="fast">fast</option>
+                        <option value="medium">medium</option>
+                        <option value="slow">slow</option>
+                        <option value="slower">slower</option>
+                        <option value="veryslow">veryslow</option>
+                        <option value="placebo">placebo</option>
+                      </select>
+                    </label>
+                    <label class="advanced-tier-check">
+                      <input
+                        type="checkbox"
+                        id="h265CompressPreserveUseAdvancedParams"
+                        class="advanced-control"
+                      />
+                      Use Advanced x265 Params
+                    </label>
+                  </div>
+                  <p class="settings-hint">Audio: every track is copied unchanged.</p>
+                  <input type="hidden" id="h265CompressPreserveAudioBitrateKbps" />
                 </div>
               </div>
             </div>

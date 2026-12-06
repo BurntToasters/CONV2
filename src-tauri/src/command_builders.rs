@@ -15,6 +15,7 @@ use crate::types::{
 pub struct SourceStreamInfo {
     pub subtitle_codecs: Option<Vec<String>>,
     pub audio_channels: Option<Vec<u32>>,
+    pub audio_titles: Option<Vec<Option<String>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -64,6 +65,7 @@ pub enum Av1Tier {
     BestQuality,
     BestCompression,
     Compression,
+    CompressPreserve,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +80,7 @@ pub enum H265Tier {
     Quality,
     BestQuality,
     BestCompression,
+    CompressPreserve,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +104,16 @@ pub enum WebpTier {
     Quality,
     BestQuality,
     BestCompression,
+}
+
+impl PresetTier {
+    /// Tiers that stream-copy every audio track instead of encoding it.
+    pub fn copies_audio(self) -> bool {
+        matches!(
+            self,
+            Self::Av1(Av1Tier::CompressPreserve) | Self::H265(H265Tier::CompressPreserve)
+        )
+    }
 }
 
 impl AviTier {
@@ -149,12 +162,14 @@ const AV1_QUALITY: &str = "av1-quality";
 const AV1_BEST_QUALITY: &str = "av1-best-quality";
 const AV1_BEST_COMPRESSION: &str = "av1-best-compression";
 const AV1_COMPRESSION: &str = "av1-compression";
+const AV1_COMPRESS_PRESERVE: &str = "av1-compress-preserve";
 const H264_FAST: &str = "h264-fast";
 const H264_QUALITY: &str = "h264-quality";
 const H265_BALANCED: &str = "h265-balanced";
 const H265_QUALITY: &str = "h265-quality";
 const H265_BEST_QUALITY: &str = "h265-best-quality";
 const H265_BEST_COMPRESSION: &str = "h265-best-compression";
+const H265_COMPRESS_PRESERVE: &str = "h265-compress-preserve";
 const AVI_BEST_QUALITY: &str = "avi-best-quality";
 const AVI_BEST_COMPRESSION: &str = "avi-best-compression";
 const AVI_BALANCED: &str = "avi-balanced";
@@ -191,12 +206,14 @@ pub static PRESETS: &[Preset] = &[
     preset!(AV1_BEST_QUALITY, "AV1 - Best Quality", "Maximum quality, 10-bit, with strong compression", "av1", "mp4", gpu: Av1, tier: Av1(Av1Tier::BestQuality)),
     preset!(AV1_BEST_COMPRESSION, "AV1 - Best Compression", "Prioritizes file size with a slower encode", "av1", "mp4", gpu: Av1, tier: Av1(Av1Tier::BestCompression)),
     preset!(AV1_COMPRESSION, "AV1 - Small File", "Smaller file size, faster encoding", "av1", "mp4", gpu: Av1, tier: Av1(Av1Tier::Compression)),
+    preset!(AV1_COMPRESS_PRESERVE, "AV1 - Compress & Preserve Quality", "Shrinks large recordings with little visible loss. Copies every audio track unchanged. Premiere Pro may not import AV1.", "av1", "mp4", gpu: Av1, tier: Av1(Av1Tier::CompressPreserve)),
     preset!(H264_FAST, "H.264 - Fast", "Quick encoding, universal compatibility", "h264", "mp4", gpu: H264, tier: H264(H264Tier::Fast)),
     preset!(H264_QUALITY, "H.264 - Quality", "Better quality H.264 encoding", "h264", "mp4", gpu: H264, tier: H264(H264Tier::Quality)),
     preset!(H265_BALANCED, "H.265/HEVC - Balanced", "Good compression with wide device support", "h265", "mp4", gpu: H265, tier: H265(H265Tier::Balanced)),
     preset!(H265_QUALITY, "H.265/HEVC - Quality", "High quality HEVC encoding", "h265", "mp4", gpu: H265, tier: H265(H265Tier::Quality)),
     preset!(H265_BEST_QUALITY, "H.265/HEVC - Best Quality", "Maximum quality with best compression", "h265", "mp4", gpu: H265, tier: H265(H265Tier::BestQuality)),
     preset!(H265_BEST_COMPRESSION, "H.265/HEVC - Best Compression", "Prioritizes file size over fine detail", "h265", "mp4", gpu: H265, tier: H265(H265Tier::BestCompression)),
+    preset!(H265_COMPRESS_PRESERVE, "H.265/HEVC - Compress & Preserve Quality", "Shrinks large recordings with little visible loss. Copies every audio track unchanged.", "h265", "mp4", gpu: H265, tier: H265(H265Tier::CompressPreserve)),
     preset!(AVI_BEST_QUALITY, "AVI - Best Quality", "AVI container with H.264 best quality encoding", "avi", "avi", gpu: H264, tier: Avi(AviTier::BestQuality)),
     preset!(AVI_BEST_COMPRESSION, "AVI - Best Compression", "AVI container with H.264 best compression", "avi", "avi", gpu: H264, tier: Avi(AviTier::BestCompression)),
     preset!(AVI_BALANCED, "AVI - Balanced", "AVI container with H.264 balanced encoding", "avi", "avi", gpu: H264, tier: Avi(AviTier::Balanced)),
@@ -617,6 +634,7 @@ fn av1_tier(tier: Av1Tier, context: PresetContext<'_>) -> Av1TierSettings {
         Av1Tier::Balanced => tiers.balanced,
         Av1Tier::BestCompression => tiers.best_compression,
         Av1Tier::Compression => tiers.compression,
+        Av1Tier::CompressPreserve => tiers.compress_preserve,
     }
 }
 
@@ -635,6 +653,7 @@ fn h265_tier(tier: H265Tier, context: PresetContext<'_>) -> H265TierSettings {
         H265Tier::Quality => tiers.quality,
         H265Tier::Balanced => tiers.balanced,
         H265Tier::BestCompression => tiers.best_compression,
+        H265Tier::CompressPreserve => tiers.compress_preserve,
     }
 }
 
@@ -727,6 +746,19 @@ fn multichannel_bitrate_args(base_kbps: u32, context: PresetContext<'_>) -> Vec<
         let bitrate = (f64::from(base_kbps) * scale).round().min(640.0) as u32;
         args.push(format!("-b:a:{index}"));
         args.push(bitrate_kbps(bitrate));
+    }
+    args
+}
+
+/// `-c:a copy` plus each track's title, which MP4 keeps only when re-stated.
+fn copy_audio_args(context: PresetContext<'_>) -> Vec<String> {
+    let mut args = vec!["-c:a".to_string(), "copy".to_string()];
+    let titles = context.source_streams.and_then(|s| s.audio_titles.as_ref());
+    for (index, title) in titles.into_iter().flatten().enumerate() {
+        let Some(title) = title else { continue };
+        for key in ["title", "handler_name"] {
+            args.extend([format!("-metadata:s:a:{index}"), format!("{key}={title}")]);
+        }
     }
     args
 }
@@ -872,35 +904,39 @@ fn av1_args(
         }
         args.extend(["-pix_fmt", "yuv420p10le"].map(str::to_string));
     }
-    args.extend(
-        [
-            "-af",
-            OPUS_SAFE_LAYOUTS,
-            "-c:a",
-            "libopus",
-            "-b:a",
-            &bitrate_kbps(settings.audio_bitrate_kbps.min(256)),
-        ]
-        .map(str::to_string),
-    );
-    args.extend(multichannel_bitrate_args(
-        settings.audio_bitrate_kbps,
-        context,
-    ));
-    if settings.audio_bitrate_kbps > 256 {
-        if let Some(channels) = context
-            .source_streams
-            .and_then(|s| s.audio_channels.as_ref())
-        {
-            for (index, _) in channels
-                .iter()
-                .enumerate()
-                .filter(|(_, count)| **count == 2)
+    if PresetTier::Av1(tier).copies_audio() {
+        args.extend(copy_audio_args(context));
+    } else {
+        args.extend(
+            [
+                "-af",
+                OPUS_SAFE_LAYOUTS,
+                "-c:a",
+                "libopus",
+                "-b:a",
+                &bitrate_kbps(settings.audio_bitrate_kbps.min(256)),
+            ]
+            .map(str::to_string),
+        );
+        args.extend(multichannel_bitrate_args(
+            settings.audio_bitrate_kbps,
+            context,
+        ));
+        if settings.audio_bitrate_kbps > 256 {
+            if let Some(channels) = context
+                .source_streams
+                .and_then(|s| s.audio_channels.as_ref())
             {
-                args.extend([
-                    format!("-b:a:{index}"),
-                    bitrate_kbps(settings.audio_bitrate_kbps),
-                ]);
+                for (index, _) in channels
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, count)| **count == 2)
+                {
+                    args.extend([
+                        format!("-b:a:{index}"),
+                        bitrate_kbps(settings.audio_bitrate_kbps),
+                    ]);
+                }
             }
         }
     }
@@ -995,19 +1031,23 @@ fn h265_args(
             );
         }
     }
-    args.extend(
-        [
-            "-c:a",
-            "aac",
-            "-b:a",
-            &bitrate_kbps(settings.audio_bitrate_kbps),
-        ]
-        .map(str::to_string),
-    );
-    args.extend(multichannel_bitrate_args(
-        settings.audio_bitrate_kbps,
-        context,
-    ));
+    if PresetTier::H265(tier).copies_audio() {
+        args.extend(copy_audio_args(context));
+    } else {
+        args.extend(
+            [
+                "-c:a",
+                "aac",
+                "-b:a",
+                &bitrate_kbps(settings.audio_bitrate_kbps),
+            ]
+            .map(str::to_string),
+        );
+        args.extend(multichannel_bitrate_args(
+            settings.audio_bitrate_kbps,
+            context,
+        ));
+    }
     args.push(output.to_string());
     args
 }

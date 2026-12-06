@@ -79,6 +79,18 @@
       "allowedSkips": []
     },
     {
+      "name": "audio-copy-presets",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "audio-copy-refusal",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
       "name": "gpu-fallback",
       "feature": "conversion",
       "owner": "main",

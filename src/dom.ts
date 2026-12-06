@@ -140,6 +140,13 @@ export const elements = {
   av1CompressionAudioBitrateKbps: getRequiredElement<HTMLInputElement>(
     'av1CompressionAudioBitrateKbps'
   ),
+  av1CompressPreserveQuality: getRequiredElement<HTMLInputElement>('av1CompressPreserveQuality'),
+  av1CompressPreserveCpuPreset: getRequiredElement<HTMLInputElement>(
+    'av1CompressPreserveCpuPreset'
+  ),
+  av1CompressPreserveAudioBitrateKbps: getRequiredElement<HTMLInputElement>(
+    'av1CompressPreserveAudioBitrateKbps'
+  ),
   h264FastQuality: getRequiredElement<HTMLInputElement>('h264FastQuality'),
   h264FastPreset: getRequiredElement<HTMLSelectElement>('h264FastPreset'),
   h264FastAudioBitrateKbps: getRequiredElement<HTMLInputElement>('h264FastAudioBitrateKbps'),
@@ -175,6 +182,14 @@ export const elements = {
   ),
   h265BestCompressionUseAdvancedParams: getRequiredElement<HTMLInputElement>(
     'h265BestCompressionUseAdvancedParams'
+  ),
+  h265CompressPreserveQuality: getRequiredElement<HTMLInputElement>('h265CompressPreserveQuality'),
+  h265CompressPreservePreset: getRequiredElement<HTMLSelectElement>('h265CompressPreservePreset'),
+  h265CompressPreserveAudioBitrateKbps: getRequiredElement<HTMLInputElement>(
+    'h265CompressPreserveAudioBitrateKbps'
+  ),
+  h265CompressPreserveUseAdvancedParams: getRequiredElement<HTMLInputElement>(
+    'h265CompressPreserveUseAdvancedParams'
   ),
   aviBestQualityCodec: getRequiredElement<HTMLSelectElement>('aviBestQualityCodec'),
   aviBestQualityQuality: getRequiredElement<HTMLInputElement>('aviBestQualityQuality'),

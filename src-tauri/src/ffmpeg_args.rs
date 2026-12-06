@@ -164,6 +164,43 @@ pub fn get_remux_incompatibility_reason(
     None
 }
 
+/// Verified against the bundled build: the MP4 muxer copies these bit-for-bit.
+const MP4_COPY_AUDIO_CODECS: [&str; 18] = [
+    "aac",
+    "ac3",
+    "alac",
+    "dts",
+    "eac3",
+    "flac",
+    "mp2",
+    "mp3",
+    "opus",
+    "vorbis",
+    "pcm_s16le",
+    "pcm_s24le",
+    "pcm_s32le",
+    "pcm_f32le",
+    "pcm_f64le",
+    "pcm_s16be",
+    "pcm_s24be",
+    "pcm_s32be",
+];
+
+/// Pre-flights an audio-copy preset: the first track MP4 cannot hold, or an
+/// unknown codec, stops the job before encoding.
+pub fn get_mp4_audio_copy_incompatibility_reason(audio_codecs: &[String]) -> Option<String> {
+    audio_codecs.iter().enumerate().find_map(|(index, codec)| {
+        let codec = known_codec(Some(codec)).unwrap_or_else(|| "unknown".to_string());
+        (!MP4_COPY_AUDIO_CODECS.contains(&codec.as_str())).then(|| {
+            format!(
+                "Audio track {} is {}, which cannot be copied into an MP4 file. This preset keeps every audio track unchanged, so the conversion was not started. Pick a preset that re-encodes audio instead.",
+                index + 1,
+                codec.to_uppercase()
+            )
+        })
+    })
+}
+
 /// Inserts input options right before the first `-i`.
 pub fn insert_before_input(args: &[String], extra: &[String]) -> Vec<String> {
     let Some(index) = args.iter().position(|arg| arg == "-i") else {

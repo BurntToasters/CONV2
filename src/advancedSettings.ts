@@ -133,6 +133,11 @@ const av1TierInputs: Record<
     cpuPreset: elements.av1CompressionCpuPreset,
     audioBitrateKbps: elements.av1CompressionAudioBitrateKbps,
   },
+  compressPreserve: {
+    quality: elements.av1CompressPreserveQuality,
+    cpuPreset: elements.av1CompressPreserveCpuPreset,
+    audioBitrateKbps: elements.av1CompressPreserveAudioBitrateKbps,
+  },
 };
 
 const h264TierInputs: Record<
@@ -187,6 +192,12 @@ const h265TierInputs: Record<
     preset: elements.h265BestCompressionPreset,
     audioBitrateKbps: elements.h265BestCompressionAudioBitrateKbps,
     useAdvancedParams: elements.h265BestCompressionUseAdvancedParams,
+  },
+  compressPreserve: {
+    quality: elements.h265CompressPreserveQuality,
+    preset: elements.h265CompressPreservePreset,
+    audioBitrateKbps: elements.h265CompressPreserveAudioBitrateKbps,
+    useAdvancedParams: elements.h265CompressPreserveUseAdvancedParams,
   },
 };
 
@@ -391,6 +402,11 @@ const readAv1Controls = (): Ipc.Av1AdvancedSettings => {
         cpuPreset: parseNumericInput(av1TierInputs.compression.cpuPreset.value),
         audioBitrateKbps: parseNumericInput(av1TierInputs.compression.audioBitrateKbps.value),
       },
+      compressPreserve: {
+        quality: parseNumericInput(av1TierInputs.compressPreserve.quality.value),
+        cpuPreset: parseNumericInput(av1TierInputs.compressPreserve.cpuPreset.value),
+        audioBitrateKbps: parseNumericInput(av1TierInputs.compressPreserve.audioBitrateKbps.value),
+      },
     },
   };
 };
@@ -438,6 +454,12 @@ const readH265Controls = (): Ipc.H265AdvancedSettings => {
         preset: h265TierInputs.bestCompression.preset.value as Ipc.VideoPreset,
         audioBitrateKbps: parseNumericInput(h265TierInputs.bestCompression.audioBitrateKbps.value),
         useAdvancedParams: h265TierInputs.bestCompression.useAdvancedParams.checked,
+      },
+      compressPreserve: {
+        quality: parseNumericInput(h265TierInputs.compressPreserve.quality.value),
+        preset: h265TierInputs.compressPreserve.preset.value as Ipc.VideoPreset,
+        audioBitrateKbps: parseNumericInput(h265TierInputs.compressPreserve.audioBitrateKbps.value),
+        useAdvancedParams: h265TierInputs.compressPreserve.useAdvancedParams.checked,
       },
     },
   };
