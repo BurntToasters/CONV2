@@ -144,6 +144,28 @@ fn audio_title(stream: &Value) -> Option<String> {
     })
 }
 
+/// A non-zero display-matrix rotation or legacy `rotate` tag.
+fn is_rotated(stream: &Map<String, Value>) -> bool {
+    let non_zero = |value: &Value| {
+        value
+            .as_f64()
+            .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+            .is_some_and(|degrees: f64| degrees != 0.0)
+    };
+    let from_side_data = stream
+        .get("side_data_list")
+        .and_then(Value::as_array)
+        .is_some_and(|list| {
+            list.iter()
+                .any(|entry| entry.get("rotation").is_some_and(non_zero))
+        });
+    from_side_data
+        || stream
+            .get("tags")
+            .and_then(|tags| tags.get("rotate"))
+            .is_some_and(non_zero)
+}
+
 /// v1 getVideoInfo's projection of the ffprobe JSON.
 pub fn parse_video_info(json: &str) -> Option<VideoInfo> {
     let parsed: Value = serde_json::from_str(json).ok()?;
@@ -219,6 +241,7 @@ pub fn parse_video_info(json: &str) -> Option<VideoInfo> {
                 .and_then(Value::as_str),
             Some("tt" | "bb" | "tb" | "bt")
         ),
+        rotated: video.is_some_and(is_rotated),
         audio_codec: audio_stream
             .and_then(Value::as_object)
             .and_then(|stream| pick_string(stream.get("codec_name"))),
@@ -477,6 +500,27 @@ mod tests {
         assert_eq!(info.subtitle_codecs.unwrap(), vec!["subrip", "unknown"]);
         assert_eq!(info.audio_channels.unwrap(), vec![6]);
         assert_eq!(info.has_video, Some(true));
+    }
+
+    #[test]
+    fn parse_flags_rotated_video() {
+        let probe = |video: &str| {
+            parse_video_info(&format!(
+                r#"{{"streams":[{{"codec_type":"video",{video}}}]}}"#
+            ))
+            .unwrap()
+            .rotated
+        };
+        assert!(probe(
+            r#""side_data_list":[{"side_data_type":"Display Matrix","rotation":-90}]"#
+        ));
+        assert!(probe(r#""side_data_list":[{"rotation":180}]"#));
+        assert!(probe(r#""tags":{"rotate":"90"}"#));
+        assert!(!probe(
+            r#""side_data_list":[{"side_data_type":"Display Matrix","rotation":0}]"#
+        ));
+        assert!(!probe(r#""tags":{"rotate":"0"}"#));
+        assert!(!probe(r#""width":64"#));
     }
 
     #[test]

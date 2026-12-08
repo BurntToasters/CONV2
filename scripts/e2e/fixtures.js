@@ -72,6 +72,202 @@ function runFfmpeg(ffmpeg, args, label) {
   }
 }
 
+const TEST_VIDEO = "testsrc=size=320x240:rate=15:duration=2";
+const TEST_AUDIO = "sine=frequency=440:duration=2";
+const X265_QUIET = "log-level=error";
+// Display primaries and luminance of a typical HDR10 master.
+const HDR10_PARAMS = [
+  X265_QUIET,
+  "colorprim=bt2020",
+  "transfer=smpte2084",
+  "colormatrix=bt2020nc",
+  "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)",
+  "max-cll=1000,400",
+].join(":");
+
+/** Camera, screen-capture and HDR style sources the preset pipeline must survive. */
+function addSourceFormatFixtures({ ffmpeg, fixtureDir, add }) {
+  const lavfi = (source) => ["-f", "lavfi", "-i", source];
+  const x264 = ["-c:v", "libx264", "-preset", "ultrafast"];
+  const x265 = ["-c:v", "libx265", "-preset", "ultrafast"];
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi(TEST_VIDEO),
+      "-c:v",
+      "png",
+      "-pix_fmt",
+      "rgb24",
+      add("rgb-png.mkv"),
+    ],
+    "rgb-png",
+  );
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi(TEST_VIDEO),
+      ...lavfi(TEST_AUDIO),
+      ...x264,
+      "-pix_fmt",
+      "yuv444p",
+      "-c:a",
+      "aac",
+      "-shortest",
+      add("yuv444.mp4"),
+    ],
+    "yuv444",
+  );
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi(TEST_VIDEO),
+      ...lavfi(TEST_AUDIO),
+      ...x265,
+      "-x265-params",
+      X265_QUIET,
+      "-pix_fmt",
+      "yuv422p10le",
+      "-c:a",
+      "aac",
+      "-shortest",
+      add("yuv422p10.mkv"),
+    ],
+    "yuv422p10",
+  );
+  // The transfer and primaries come from x265 params; FFmpeg 9 ignores the
+  // -color_trc and -color_primaries output options here.
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi(TEST_VIDEO),
+      ...lavfi(TEST_AUDIO),
+      ...x265,
+      "-x265-params",
+      HDR10_PARAMS,
+      "-pix_fmt",
+      "yuv420p10le",
+      "-c:a",
+      "aac",
+      "-shortest",
+      add("hdr10.mkv"),
+    ],
+    "hdr10",
+  );
+  // A phone clip: stored landscape, shown upright through a display matrix.
+  const upright = path.join(fixtureDir, "rotated-base.mp4");
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi(TEST_VIDEO),
+      ...lavfi(TEST_AUDIO),
+      ...x264,
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-shortest",
+      upright,
+    ],
+    "rotated base",
+  );
+  runFfmpeg(
+    ffmpeg,
+    [
+      "-display_rotation",
+      "90",
+      "-i",
+      upright,
+      "-c",
+      "copy",
+      add("rotated.mp4"),
+    ],
+    "rotated",
+  );
+  fs.rmSync(upright);
+  // 5.1.2 is a height layout: the app must map it to something AAC can carry.
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi(TEST_VIDEO),
+      ...lavfi("anullsrc=channel_layout=5.1.2:sample_rate=48000"),
+      ...x264,
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "flac",
+      "-t",
+      "2",
+      add("height-audio.mkv"),
+    ],
+    "height-audio",
+  );
+  // A camera MOV with a timecode (tmcd) data stream.
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi(TEST_VIDEO),
+      ...lavfi(TEST_AUDIO),
+      ...x264,
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-timecode",
+      "01:00:00:00",
+      "-shortest",
+      add("timecode.mov"),
+    ],
+    "timecode",
+  );
+  const srt = path.join(fixtureDir, "mov-text.srt");
+  fs.writeFileSync(srt, "1\n00:00:00,000 --> 00:00:01,500\nHello CONV2\n");
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi(TEST_VIDEO),
+      ...lavfi(TEST_AUDIO),
+      "-i",
+      srt,
+      "-map",
+      "0:v",
+      "-map",
+      "1:a",
+      "-map",
+      "2:s",
+      ...x264,
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "aac",
+      "-c:s",
+      "mov_text",
+      "-shortest",
+      add("mov-text.mp4"),
+    ],
+    "mov-text",
+  );
+  fs.rmSync(srt);
+  // Old camera style: MPEG-4 Part 2 with B-frames and MP3 audio in AVI.
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi(TEST_VIDEO),
+      ...lavfi(TEST_AUDIO),
+      "-c:v",
+      "mpeg4",
+      "-bf",
+      "2",
+      "-q:v",
+      "4",
+      "-c:a",
+      "libmp3lame",
+      "-shortest",
+      add("bframes.avi"),
+    ],
+    "bframes",
+  );
+}
+
 /**
  * Source clips for the conversion scenarios. Returns each file's path and
  * SHA-256 so the evidence report pins the exact inputs.
@@ -277,6 +473,7 @@ export function buildMediaFixtures({ ffmpeg, fixtureDir }) {
     ],
     "long",
   );
+  addSourceFormatFixtures({ ffmpeg, fixtureDir, add });
   // Mixes a non-Latin-1 script with Cyrillic and a Latin-1 accent.
   fs.copyFileSync(withAudio, add("日本語-Привет-café.mp4"));
   fs.copyFileSync(withAudio, add("my clip with spaces.mp4"));

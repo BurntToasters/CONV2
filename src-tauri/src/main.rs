@@ -27,7 +27,7 @@ mod video_pipeline;
 mod window;
 mod window_state;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 use tauri::Manager;
 
 fn production_integrations_enabled() -> bool {

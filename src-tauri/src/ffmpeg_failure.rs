@@ -229,7 +229,7 @@ pub fn should_retry_with_software_decode(error_output: &str) -> bool {
     {
         return false;
     }
-    const MARKERS: [&str; 12] = [
+    const MARKERS: [&str; 14] = [
         "hwaccel",
         "device setup failed",
         "failed setup for format",
@@ -242,6 +242,8 @@ pub fn should_retry_with_software_decode(error_output: &str) -> bool {
         "vaapi device",
         "qsv init",
         "qsv session",
+        "failed to create derived amf device context",
+        "amf failed to initialise on the given d3d11 device",
     ];
     MARKERS.iter().any(|marker| lowered.contains(marker))
 }
@@ -375,6 +377,12 @@ mod tests {
         ));
         assert!(!should_retry_with_software_decode(
             "No such file or directory"
+        ));
+        assert!(should_retry_with_software_decode(
+            "Failed to create derived AMF device context: No such device"
+        ));
+        assert!(should_retry_with_software_decode(
+            "AMF failed to initialise on the given D3D11 device: 4."
         ));
         assert!(should_retry_with_cpu(
             false,

@@ -1216,6 +1216,10 @@ fn decoder_listed(decoder: &str, device: &str) -> bool {
     devices.contains(device)
 }
 
+/// Native NVDEC, no `*_cuvid` decoder: it falls back to software decode on
+/// unsupported input and keeps HDR10 side data.
+const NVDEC_ARGS: &[&str] = &["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"];
+
 /// v1 getHardwareDecodeArgs: the decode prefix for a conversion, or empty.
 pub(crate) fn hardware_decode_args(gpu: GpuVendor, codec: Option<&str>) -> Vec<String> {
     let platform = node_platform();
@@ -1240,14 +1244,7 @@ pub(crate) fn hardware_decode_args(gpu: GpuVendor, codec: Option<&str>) -> Vec<S
         &["-hwaccel", "videotoolbox", "-c:v", decoder]
     } else if platform == "win32" {
         match gpu {
-            GpuVendor::Nvidia => &[
-                "-hwaccel",
-                "cuda",
-                "-hwaccel_output_format",
-                "cuda",
-                "-c:v",
-                decoder,
-            ],
+            GpuVendor::Nvidia => NVDEC_ARGS,
             GpuVendor::Intel => &[
                 "-hwaccel",
                 "qsv",
@@ -1267,14 +1264,7 @@ pub(crate) fn hardware_decode_args(gpu: GpuVendor, codec: Option<&str>) -> Vec<S
             _ => return Vec::new(),
         }
     } else if platform == "linux" && gpu == GpuVendor::Nvidia {
-        &[
-            "-hwaccel",
-            "cuda",
-            "-hwaccel_output_format",
-            "cuda",
-            "-c:v",
-            decoder,
-        ]
+        NVDEC_ARGS
     } else {
         return Vec::new();
     };

@@ -97,6 +97,24 @@
       "allowedSkips": []
     },
     {
+      "name": "gpu-source-formats",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "source-formats",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "remux-camera-sources",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
       "name": "drag-drop",
       "feature": "ui",
       "owner": "main",

@@ -960,6 +960,10 @@ fn convert_one(
                     "pad=ceil(iw/2)*2:ceil(ih/2)*2",
                 );
             }
+            if info.rotated {
+                // Hardware frames skip autorotate.
+                active_decode_args.clear();
+            }
             if info.interlaced {
                 active_decode_args.clear();
                 preset_args = video_pipeline::apply_video_filter(

@@ -874,6 +874,8 @@ const X265_ADVANCED_PARAMS: &str = "aq-mode=3:psy-rd=2.0:psy-rdoq=1.0:rc-lookahe
 const AVI_X265_PARAMS: &str =
     "aq-mode=3:rd=6:psy-rd=2.0:psy-rdoq=1.0:rdoq-level=2:rc-lookahead=60:bframes=8:ref=6";
 const OPUS_SAFE_LAYOUTS: &str = "aformat=channel_layouts=mono|stereo|3.0|quad|5.0|5.1|6.1|7.1";
+/// The native AAC encoder rejects height, cube and binaural layouts.
+const AAC_SAFE_LAYOUTS: &str = "aformat=channel_layouts=mono|stereo|2.1|3.0|3.0(back)|4.0|quad|quad(side)|3.1|5.0|5.0(side)|4.1|5.1|5.1(side)|6.0|6.0(front)|hexagonal|6.1|6.1(back)|6.1(front)|7.0|7.0(front)|7.1|7.1(wide)|7.1(wide-side)|octagonal";
 
 fn av1_args(
     input: &str,
@@ -976,6 +978,8 @@ fn h264_args(
     }
     args.extend(
         [
+            "-af",
+            AAC_SAFE_LAYOUTS,
             "-c:a",
             "aac",
             "-b:a",
@@ -1036,6 +1040,8 @@ fn h265_args(
     } else {
         args.extend(
             [
+                "-af",
+                AAC_SAFE_LAYOUTS,
                 "-c:a",
                 "aac",
                 "-b:a",
@@ -1077,9 +1083,8 @@ fn avi_args(
     args.extend(tier_quality_args(gpu, Some(PresetTier::Avi(tier)), context));
     if resolve_encode_vendor(codec, gpu, platform) == EncodeVendor::Cpu {
         args.extend(["-preset", settings.preset.as_str()].map(str::to_string));
-        if codec == GpuCodec::H264 {
-            args.extend(["-pix_fmt", "yuv420p"].map(str::to_string));
-        } else if settings.use_advanced_params {
+        args.extend(["-pix_fmt", "yuv420p"].map(str::to_string));
+        if codec == GpuCodec::H265 && settings.use_advanced_params {
             args.extend(["-x265-params", AVI_X265_PARAMS].map(str::to_string));
         }
     }
@@ -1135,19 +1140,37 @@ fn remux_args(
     context: PresetContext<'_>,
 ) -> Vec<String> {
     if extension == "mkv" {
-        return [
+        // Matroska rejects data streams; mov_text subtitles need srt.
+        let mut args: Vec<String> = [
+            "-fflags",
+            "+genpts",
             "-i",
             input,
             "-map",
-            "0",
+            "0:v?",
+            "-map",
+            "0:a?",
+            "-map",
+            "0:s?",
+            "-map",
+            "0:t?",
             "-map_metadata",
             "0",
             "-c",
             "copy",
-            output,
         ]
         .map(str::to_string)
         .to_vec();
+        let codecs = context
+            .source_streams
+            .and_then(|streams| streams.subtitle_codecs.as_ref());
+        for (index, codec) in codecs.into_iter().flatten().enumerate() {
+            if codec.eq_ignore_ascii_case("mov_text") {
+                args.extend([format!("-c:s:{index}"), "srt".to_string()]);
+            }
+        }
+        args.push(output.to_string());
+        return args;
     }
     let subtitle_codecs = context
         .source_streams
@@ -1160,9 +1183,11 @@ fn remux_args(
         .filter(|(_, codec)| is_text_subtitle_codec(Some(codec)))
         .map(|(index, _)| index)
         .collect();
-    let mut args: Vec<String> = ["-i", input, "-map", "0:V:0?", "-map", "0:a?"]
-        .map(str::to_string)
-        .to_vec();
+    let mut args: Vec<String> = [
+        "-fflags", "+genpts", "-i", input, "-map", "0:V:0?", "-map", "0:a?",
+    ]
+    .map(str::to_string)
+    .to_vec();
     for index in &text_indices {
         args.push("-map".into());
         args.push(format!("0:s:{index}"));
@@ -1227,6 +1252,8 @@ fn audio_args(preset: &Preset, input: &str, output: &str) -> Vec<String> {
             "-vn",
             "-map_metadata",
             "0",
+            "-af",
+            AAC_SAFE_LAYOUTS,
             "-c:a",
             "aac",
             "-b:a",
@@ -1249,5 +1276,88 @@ fn audio_args(preset: &Preset, input: &str, output: &str) -> Vec<String> {
         ]
         .map(str::to_string)
         .to_vec(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args_for(id: &str, streams: Option<&SourceStreamInfo>) -> Vec<String> {
+        let context = PresetContext {
+            advanced_format_settings: None,
+            source_streams: streams,
+            platform: "win32",
+        };
+        build_args(
+            get_preset(id).unwrap(),
+            "in",
+            "out",
+            GpuVendor::Cpu,
+            context,
+        )
+    }
+
+    fn position(args: &[String], flag: &str) -> usize {
+        args.iter().position(|arg| arg == flag).unwrap()
+    }
+
+    fn value<'a>(args: &'a [String], flag: &str) -> &'a str {
+        &args[position(args, flag) + 1]
+    }
+
+    #[test]
+    fn avi_h265_cpu_is_forced_to_420() {
+        let mut settings = default_advanced_format_settings();
+        settings.avi.tiers.balanced.codec = crate::types::AviCodec::H265;
+        let context = PresetContext {
+            advanced_format_settings: Some(&settings),
+            source_streams: None,
+            platform: "win32",
+        };
+        let preset = get_preset("avi-balanced").unwrap();
+        let args = build_args(preset, "in", "out", GpuVendor::Cpu, context);
+        assert_eq!(value(&args, "-c:v"), "libx265");
+        assert_eq!(value(&args, "-pix_fmt"), "yuv420p");
+    }
+
+    #[test]
+    fn mkv_remux_skips_data_streams_and_converts_mov_text() {
+        let streams = SourceStreamInfo {
+            subtitle_codecs: Some(vec!["subrip".into(), "mov_text".into()]),
+            ..Default::default()
+        };
+        let args = args_for("remux-mkv", Some(&streams));
+        assert!(!args.windows(2).any(|pair| pair == ["-map", "0"]));
+        for map in ["0:v?", "0:a?", "0:s?", "0:t?"] {
+            assert!(args.windows(2).any(|pair| pair == ["-map", map]), "{map}");
+        }
+        assert!(position(&args, "-c:s:1") > position(&args, "-c"));
+        assert_eq!(value(&args, "-c:s:1"), "srt");
+        assert!(!args.contains(&"-c:s:0".to_string()));
+        assert_eq!(value(&args, "-map_metadata"), "0");
+    }
+
+    #[test]
+    fn every_remux_regenerates_timestamps_before_input() {
+        for id in ["remux-mp4", "remux-mkv", "remux-webm"] {
+            let args = args_for(id, None);
+            let genpts = position(&args, "-fflags");
+            assert_eq!(args[genpts + 1], "+genpts", "{id}");
+            assert!(genpts < position(&args, "-i"), "{id}");
+        }
+    }
+
+    #[test]
+    fn aac_encodes_get_safe_layouts_and_copies_do_not() {
+        for id in ["h264-fast", "h264-quality", "h265-balanced", "audio-aac"] {
+            let args = args_for(id, None);
+            assert_eq!(args.iter().filter(|arg| *arg == "-af").count(), 1, "{id}");
+            assert_eq!(value(&args, "-af"), AAC_SAFE_LAYOUTS, "{id}");
+            assert_eq!(value(&args, "-c:a"), "aac", "{id}");
+        }
+        let copied = args_for("h265-compress-preserve", None);
+        assert!(!copied.contains(&"-af".to_string()));
+        assert_eq!(value(&copied, "-c:a"), "copy");
     }
 }

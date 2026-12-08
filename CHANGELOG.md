@@ -23,6 +23,10 @@
 - **NEW - Sidecars:** The bundled binaries are renamed `conv2-ffmpeg` and `conv2-ffprobe` and are checked against the checksum manifest at build time. Runtime checks use the manifest or the signed macOS bundle identity and cache successful verification.
 - **NEW - Compress & Preserve Quality:** H.265 and AV1 presets that shrink large recordings while copying every audio track unchanged into MP4. Sources with audio MP4 cannot hold are refused before encoding.
 - **Conversion:** Fixed NVIDIA encoder options, odd frame dimensions, cover-art selection and remux validation across audio tracks. GIF conversion uses a separate palette pass to reduce peak memory.
+- **Conversion:** RGB sources such as PNG video no longer fail. CPU H.265, AVI H.265 and GPU encoders always output 4:2:0, and colour tags are kept or set correctly.
+- **Conversion:** NVIDIA decoding uses native NVDEC instead of `*_cuvid`, so 4:2:2 and 10-bit sources no longer hang or fail and HDR10 metadata is kept. Rotated phone videos decode in software so they stay upright. AMD systems whose default adapter is not the AMD GPU retry with software decode.
+- **Conversion:** Audio with height or other layouts the AAC encoder rejects (such as 7.1.4) is now downmixed to a supported layout instead of failing. AV1 CPU presets are limited to 0-9.
+- **Remux:** MKV remux skips data streams such as camera timecode and converts MP4 subtitles to SRT. AVI sources with B-frames remux to MP4 and MKV without errors or dropped frames.
 - **File recovery:** CONV2 verifies the output before trashing an original. It retains changed sources, preserves incomplete recoveries and reports when a selected output folder is unavailable.
 - **Desktop:** Finder opens media during startup or while Settings is open. A failed single-file conversion offers Retry, and keyboard focus stays in the active dialog.
 - **Windows:** The NSIS installer is now the only installer. MSI and Portable packages are retired, and the Microsoft Store package is an MSIX bundle under the existing Store product.

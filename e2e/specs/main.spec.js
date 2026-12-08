@@ -152,7 +152,15 @@ function countVideoFrames(file) {
   if (run.status !== 0) {
     throw new Error(`ffprobe failed for ${file}: ${run.stderr}`);
   }
-  return Number(run.stdout.trim());
+  // A tmcd stream makes ffprobe repeat the value; only the first line counts.
+  const first = run.stdout.split(/\r?\n/).find((line) => line.trim() !== "");
+  const frames = Number(first);
+  if (!Number.isFinite(frames)) {
+    throw new Error(
+      `no frame count for ${file}: ${JSON.stringify(run.stdout)}`,
+    );
+  }
+  return frames;
 }
 
 /** The FFmpeg command line the app logged for the last attempt of a batch. */
@@ -165,6 +173,47 @@ function loggedFfmpegCommand(logs) {
 /** The value after `flag` in a logged command line, or null. */
 function flagValue(command, flag) {
   return new RegExp(String.raw`\s${flag}\s+(\S+)`).exec(command)?.[1] ?? null;
+}
+
+const videoOf = (media) =>
+  media.streams.find((stream) => stream.codec_type === "video");
+
+/** Width and height a player shows, after the display matrix is applied. */
+function displaySize(stream) {
+  const matrix = stream.side_data_list?.find(
+    (data) => data.side_data_type === "Display Matrix",
+  );
+  const rotation = Math.abs(
+    Number(matrix?.rotation ?? stream.tags?.rotate ?? 0),
+  );
+  return rotation % 180 === 90
+    ? { width: stream.height, height: stream.width, rotation }
+    : { width: stream.width, height: stream.height, rotation };
+}
+
+/** Side data types on the first video frame of `file`. */
+function firstFrameSideData(file) {
+  const run = spawnSync(
+    FFPROBE,
+    [
+      "-v",
+      "error",
+      "-select_streams",
+      "v:0",
+      "-show_frames",
+      "-read_intervals",
+      "%+#1",
+      "-of",
+      "json",
+      file,
+    ],
+    { encoding: "utf8", windowsHide: true },
+  );
+  if (run.status !== 0) {
+    throw new Error(`ffprobe failed for ${file}: ${run.stderr}`);
+  }
+  const frame = JSON.parse(run.stdout).frames?.[0];
+  return (frame?.side_data_list ?? []).map((data) => data.side_data_type);
 }
 
 /** SHA-256 over one audio track's packets; equal hashes mean a bit-exact copy. */
@@ -898,6 +947,142 @@ describe("CONV2 main window", () => {
     record("audio-copy-refusal", { input: sha256File(input), presets: rows });
   });
 
+  it("converts RGB, 4:4:4, 4:2:2, height-audio and rotated sources to playable output", async function () {
+    // Failure modes: RGB/4:4:4/4:2:2 pixel formats passed through (High 4:4:4,
+    // Rext, gbr tags); RGB tagged full range or untagged; a rotated clip
+    // shown sideways; 5.1.2 audio dropped or failing the AAC encode.
+    this.timeout(1_200_000);
+    const presets = [
+      "h264-fast",
+      "h265-balanced",
+      "h265-compress-preserve",
+      "av1-compress-preserve",
+      "avi-balanced",
+    ];
+    const pixelInputs = ["rgb-png.mkv", "yuv444.mp4", "yuv422p10.mkv"];
+    const runs = presets.map((presetId) => ({
+      presetId,
+      inputs: pixelInputs,
+    }));
+    runs.push(
+      { presetId: "h264-fast", inputs: ["height-audio.mkv"] },
+      { presetId: "h264-fast", inputs: ["rotated.mp4"] },
+    );
+    const rows = [];
+    for (const { presetId, inputs } of runs) {
+      const out = freshOutput(`source-formats-${presetId}-${inputs.length}`);
+      const { final } = await runQueue(
+        { inputs, presetId, outputDirectory: out },
+        { timeout: 300_000 },
+      );
+      assert.equal(final.items.length, inputs.length, presetId);
+      for (const [index, name] of inputs.entries()) {
+        const item = final.items[index];
+        const label = `${presetId} ${name}`;
+        assert.equal(item.status, "done", `${label}: ${item.error ?? ""}`);
+        const media = probe(item.outputPath);
+        const video = videoOf(media);
+        assert.ok(
+          ["yuv420p", "yuv420p10le"].includes(video.pix_fmt),
+          `${label} pix_fmt ${video.pix_fmt}`,
+        );
+        if (video.codec_name === "hevc") {
+          assert.ok(
+            ["Main", "Main 10"].includes(video.profile),
+            `${label} HEVC profile ${video.profile}`,
+          );
+        }
+        assert.notEqual(video.color_space, "gbr", `${label} color_space`);
+        if (name === "rgb-png.mkv") {
+          assert.equal(video.color_space, "bt709", `${label} color_space`);
+          assert.equal(video.color_range, "tv", `${label} color_range`);
+        }
+        if (name === "rotated.mp4") {
+          const shown = displaySize(video);
+          assert.deepEqual(
+            [shown.width, shown.height],
+            [240, 320],
+            `${label} is displayed upright (rotation ${shown.rotation})`,
+          );
+        }
+        if (name === "height-audio.mkv") {
+          assert.ok(
+            media.streams.some(
+              (stream) =>
+                stream.codec_type === "audio" && stream.codec_name === "aac",
+            ),
+            `${label} keeps an AAC track`,
+          );
+        }
+        rows.push({
+          preset: presetId,
+          input: name,
+          codec: video.codec_name,
+          profile: video.profile,
+          pixFmt: video.pix_fmt,
+          colorSpace: video.color_space,
+          colorRange: video.color_range,
+          display: `${displaySize(video).width}x${displaySize(video).height}`,
+        });
+      }
+    }
+    record("source-formats", { outputs: rows });
+  });
+
+  it("remuxes camera sources without losing audio, frames or subtitles", async function () {
+    // Failure modes: tmcd data or mov_text subtitles breaking the MKV mux;
+    // B-frame AVI timestamps dropping or duplicating frames; audio
+    // re-encoded; a subtitle track lost or left as mov_text.
+    this.timeout(300_000);
+    const cases = [
+      { input: "timecode.mov", id: "remux-mkv" },
+      { input: "mov-text.mp4", id: "remux-mkv" },
+      { input: "bframes.avi", id: "remux-mkv" },
+      { input: "bframes.avi", id: "remux-mp4" },
+    ];
+    const rows = [];
+    for (const { input, id } of cases) {
+      const out = freshOutput(`remux-camera-${input}-${id}`);
+      const { final } = await runQueue({
+        inputs: [input],
+        presetId: id,
+        outputDirectory: out,
+      });
+      const item = final.items[0];
+      const label = `${id} ${input}`;
+      assert.equal(item.status, "done", `${label}: ${item.error ?? ""}`);
+      assert.equal(
+        audioPacketHash(item.outputPath, 0),
+        audioPacketHash(FILES[input], 0),
+        `${label} audio is bit-exact`,
+      );
+      const sourceFrames = countVideoFrames(FILES[input]);
+      assert.equal(
+        countVideoFrames(item.outputPath),
+        sourceFrames,
+        `${label} keeps every video frame`,
+      );
+      const media = probe(item.outputPath);
+      if (input === "mov-text.mp4") {
+        assert.ok(
+          media.streams.some(
+            (stream) =>
+              stream.codec_type === "subtitle" &&
+              stream.codec_name === "subrip",
+          ),
+          `${label} has a subrip subtitle stream`,
+        );
+      }
+      rows.push({
+        preset: id,
+        input,
+        frames: sourceFrames,
+        streams: media.streams.map((stream) => stream.codec_name),
+      });
+    }
+    record("remux-camera-sources", { remuxes: rows });
+  });
+
   it("merges, validates, persists and resets settings", async () => {
     const before = await api("getSettings");
     await api("saveSettings", { theme: "light" });
@@ -1491,6 +1676,77 @@ describe("CONV2 main window", () => {
       nvidiaAvailable: Boolean(nvidia?.available),
       usedCpuFallback: Boolean(item.usedCpuFallback),
     });
+  });
+
+  it("encodes RGB, 4:2:2, HDR and rotated sources on NVENC without a CPU retry", async function () {
+    // Failure modes: a cuvid decoder forced onto 4:2:2 or RGB input (hang);
+    // 4:2:2 or RGB handed to hevc_nvenc; HDR10 flattened to 8-bit or losing
+    // its transfer and mastering metadata; rotation lost; a silent CPU retry.
+    this.timeout(900_000);
+    const capabilities = await api("getGpuCapabilities", "h265");
+    const nvidia = capabilities.matrix.h265?.nvidia;
+    if (!nvidia?.available) {
+      record("gpu-source-formats", { nvidiaAvailable: false });
+      return;
+    }
+    const tenBit = new Set(["yuv422p10.mkv", "hdr10.mkv"]);
+    const rows = [];
+    for (const name of [
+      "rotated.mp4",
+      "yuv422p10.mkv",
+      "rgb-png.mkv",
+      "hdr10.mkv",
+    ]) {
+      const out = freshOutput(`gpu-source-formats-${name}`);
+      const { final, logs } = await runQueue(
+        {
+          inputs: [name],
+          presetId: "h265-compress-preserve",
+          outputDirectory: out,
+          gpu: "nvidia",
+          showDebugOutput: true,
+        },
+        { timeout: 120_000 },
+      );
+      const item = final.items[0];
+      assert.equal(item.status, "done", `${name}: ${item.error ?? ""}`);
+      assert.notEqual(item.usedCpuFallback, true, `${name} needs no CPU retry`);
+      const command = loggedFfmpegCommand(logs);
+      assert.match(command, /hevc_nvenc/, `${name} encodes with NVENC`);
+      assert.doesNotMatch(command, /_cuvid/, `${name} uses no cuvid decoder`);
+      const video = videoOf(probe(item.outputPath));
+      assert.ok(
+        ["yuv420p", "yuv420p10le"].includes(video.pix_fmt),
+        `${name} pix_fmt ${video.pix_fmt}`,
+      );
+      assert.ok(
+        ["Main", "Main 10"].includes(video.profile),
+        `${name} HEVC profile ${video.profile}`,
+      );
+      if (tenBit.has(name)) {
+        assert.equal(video.pix_fmt, "yuv420p10le", `${name} stays 10-bit`);
+        assert.equal(video.profile, "Main 10", `${name} profile`);
+      }
+      if (name === "rotated.mp4") {
+        const shown = displaySize(video);
+        assert.deepEqual(
+          [shown.width, shown.height],
+          [240, 320],
+          `${name} is displayed upright (rotation ${shown.rotation})`,
+        );
+      }
+      if (name === "hdr10.mkv") {
+        assert.equal(video.color_transfer, "smpte2084", "HDR transfer kept");
+        assert.ok(
+          firstFrameSideData(item.outputPath).includes(
+            "Mastering display metadata",
+          ),
+          "the first frame keeps its mastering display metadata",
+        );
+      }
+      rows.push({ input: name, profile: video.profile, pixFmt: video.pix_fmt });
+    }
+    record("gpu-source-formats", { nvidiaAvailable: true, outputs: rows });
   });
 
   it("accepts a native drag-drop event", async () => {

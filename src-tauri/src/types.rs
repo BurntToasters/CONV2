@@ -430,6 +430,10 @@ pub struct VideoInfo {
     #[serde(skip)]
     #[cfg_attr(test, ts(skip))]
     pub interlaced: bool,
+    /// Display matrix or rotate tag turns the picture.
+    #[serde(skip)]
+    #[cfg_attr(test, ts(skip))]
+    pub rotated: bool,
     /// First audio stream's codec, displayed by existing clients.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_codec: Option<String>,

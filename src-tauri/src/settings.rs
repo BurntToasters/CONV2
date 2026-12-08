@@ -324,7 +324,7 @@ fn normalize_av1_tier(value: &Value, fallback: Av1TierSettings) -> Av1TierSettin
     let incoming = object(value);
     Av1TierSettings {
         quality: clamp_integer(incoming.get("quality"), 1, 63, fallback.quality),
-        cpu_preset: clamp_integer(incoming.get("cpuPreset"), 0, 13, fallback.cpu_preset),
+        cpu_preset: clamp_integer(incoming.get("cpuPreset"), 0, 9, fallback.cpu_preset),
         audio_bitrate_kbps: clamp_integer(
             incoming.get("audioBitrateKbps"),
             32,
@@ -1242,5 +1242,19 @@ pub fn reset_settings() -> IpcResult<AppSettings> {
             crate::logging::error(&format!("Failed to reset settings: {error}"));
             ipc::err(INTERNAL_ERROR, format!("Failed to reset settings: {error}"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn av1_cpu_preset_stops_at_nine() {
+        let fallback = av1_tier(30, 6, 128);
+        let tier = |preset: i64| normalize_av1_tier(&json!({ "cpuPreset": preset }), fallback);
+        assert_eq!(tier(13).cpu_preset, 9);
+        assert_eq!(tier(9).cpu_preset, 9);
+        assert_eq!(tier(-2).cpu_preset, 0);
     }
 }
