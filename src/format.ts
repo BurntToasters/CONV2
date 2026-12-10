@@ -12,6 +12,15 @@ export const ACCEPTED_VIDEO_EXTENSIONS = new Set([
   'mpeg',
   'mpg',
   '3gp',
+  'ts',
+  'mts',
+  'm2ts',
+  'mxf',
+  'ogv',
+  'vob',
+  'asf',
+  '3g2',
+  'gif',
 ]);
 
 export const hasAcceptedVideoExtension = (filePath: string): boolean => {

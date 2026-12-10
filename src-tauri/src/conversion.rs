@@ -792,6 +792,13 @@ fn convert_one(
     {
         return Outcome::failed(ffmpeg_failure::NO_VIDEO_MESSAGE);
     }
+    if preset.category == "audio"
+        && video_info
+            .as_ref()
+            .is_some_and(|info| info.mapped_audio_codecs.is_empty())
+    {
+        return Outcome::failed(ffmpeg_failure::NO_AUDIO_MESSAGE);
+    }
     if preset.category == "remux" {
         let Some(info) = video_info.as_ref() else {
             return Outcome::failed(

@@ -268,6 +268,81 @@ function addSourceFormatFixtures({ ffmpeg, fixtureDir, add }) {
   );
 }
 
+/** Broadcast, camera-archive and animated-image containers beyond MP4/MKV. */
+function addInputTypeFixtures({ ffmpeg, add }) {
+  const lavfi = (source) => ["-f", "lavfi", "-i", source];
+  const x264 = [
+    "-c:v",
+    "libx264",
+    "-preset",
+    "ultrafast",
+    "-pix_fmt",
+    "yuv420p",
+  ];
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi(TEST_VIDEO),
+      ...lavfi(TEST_AUDIO),
+      ...x264,
+      "-c:a",
+      "aac",
+      "-shortest",
+      "-f",
+      "mpegts",
+      add("clip.ts"),
+    ],
+    "clip.ts",
+  );
+  // M2TS adds a 4-byte timestamp to each 188-byte packet.
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi(TEST_VIDEO),
+      ...lavfi(TEST_AUDIO),
+      ...x264,
+      "-c:a",
+      "ac3",
+      "-shortest",
+      "-f",
+      "mpegts",
+      "-mpegts_m2ts_mode",
+      "1",
+      add("clip.mts"),
+    ],
+    "clip.mts",
+  );
+  // MPEG-2 only allows standard frame rates, so this clip runs at 25 fps.
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi("testsrc=size=320x240:rate=25:duration=2"),
+      ...lavfi("sine=frequency=440:duration=2:sample_rate=48000"),
+      "-c:v",
+      "mpeg2video",
+      "-pix_fmt",
+      "yuv422p",
+      "-c:a",
+      "pcm_s16le",
+      "-ar",
+      "48000",
+      "-shortest",
+      add("clip.mxf"),
+    ],
+    "clip.mxf",
+  );
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi("testsrc=size=160x120:rate=10:duration=2"),
+      "-c:v",
+      "gif",
+      add("clip.gif"),
+    ],
+    "clip.gif",
+  );
+}
+
 /**
  * Source clips for the conversion scenarios. Returns each file's path and
  * SHA-256 so the evidence report pins the exact inputs.
@@ -474,6 +549,7 @@ export function buildMediaFixtures({ ffmpeg, fixtureDir }) {
     "long",
   );
   addSourceFormatFixtures({ ffmpeg, fixtureDir, add });
+  addInputTypeFixtures({ ffmpeg, add });
   // Mixes a non-Latin-1 script with Cyrillic and a Latin-1 accent.
   fs.copyFileSync(withAudio, add("日本語-Привет-café.mp4"));
   fs.copyFileSync(withAudio, add("my clip with spaces.mp4"));

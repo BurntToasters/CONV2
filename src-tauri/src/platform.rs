@@ -23,7 +23,8 @@ use tauri_plugin_opener::OpenerExt;
 
 /// v1's video file dialog filter.
 const VIDEO_EXTENSIONS: &[&str] = &[
-    "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpeg", "mpg", "3gp",
+    "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "mpeg", "mpg", "3gp", "ts", "mts",
+    "m2ts", "mxf", "ogv", "vob", "asf", "3g2", "gif",
 ];
 
 /// rfd's gtk3 backend (the plugin default) adds case-sensitive `*.ext` globs,
@@ -259,7 +260,7 @@ mod tests {
 
     #[test]
     fn video_filter_matches_v1() {
-        assert_eq!(VIDEO_EXTENSIONS.len(), 11);
+        assert_eq!(VIDEO_EXTENSIONS.len(), 20);
         assert!(VIDEO_EXTENSIONS.contains(&"3gp"));
         assert!(!VIDEO_EXTENSIONS.iter().any(|ext| ext.starts_with('.')));
     }

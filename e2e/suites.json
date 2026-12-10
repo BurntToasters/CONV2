@@ -115,6 +115,18 @@
       "allowedSkips": []
     },
     {
+      "name": "silent-audio-extract",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "input-types",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
       "name": "drag-drop",
       "feature": "ui",
       "owner": "main",

@@ -54,10 +54,13 @@ export async function installE2eHookIfEnabled(): Promise<void> {
     selectInputFiles: api.selectInputFiles,
     selectOutputDirectory: api.selectOutputDirectory,
   };
+  // Only the latest start may publish; a reset also orphans any start in flight.
+  let startToken = 0;
   const helpers = {
     deliverMenuAction: handleAppMenuAction,
     collected: (): Collected => structuredClone(collected),
     resetCollected: (): void => {
+      startToken += 1;
       collected.snapshots.length = 0;
       collected.progress.length = 0;
       collected.logs.length = 0;
@@ -71,14 +74,18 @@ export async function installE2eHookIfEnabled(): Promise<void> {
      * ends, and specs must be able to cancel while it runs.
      */
     startQueueDetached: (payload: Ipc.StartConversionQueuePayload): void => {
+      startToken += 1;
+      const token = startToken;
       collected.startResult = null;
       collected.startError = null;
       api.startConversionQueue(payload).then(
         (snapshot) => {
-          collected.startResult = snapshot;
+          if (token === startToken) collected.startResult = snapshot;
         },
         (error: unknown) => {
-          collected.startError = error instanceof Error ? error.message : String(error);
+          if (token === startToken) {
+            collected.startError = error instanceof Error ? error.message : String(error);
+          }
         }
       );
     },

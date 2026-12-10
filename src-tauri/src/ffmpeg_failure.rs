@@ -8,6 +8,8 @@ use std::sync::OnceLock;
 pub const NO_VIDEO_MESSAGE: &str =
     "This file has no video track. Pick an Audio preset to extract its sound instead.";
 
+pub const NO_AUDIO_MESSAGE: &str = "This file has no audio track, so there is nothing to extract.";
+
 const MAX_DETAIL_LINES: usize = 40;
 const MAX_FALLBACK_CHARS: usize = 160;
 

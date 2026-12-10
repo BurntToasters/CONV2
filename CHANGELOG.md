@@ -26,6 +26,8 @@
 - **Conversion:** RGB sources such as PNG video no longer fail. CPU H.265, AVI H.265 and GPU encoders always output 4:2:0, and colour tags are kept or set correctly.
 - **Conversion:** NVIDIA decoding uses native NVDEC instead of `*_cuvid`, so 4:2:2 and 10-bit sources no longer hang or fail and HDR10 metadata is kept. Rotated phone videos decode in software so they stay upright. AMD systems whose default adapter is not the AMD GPU retry with software decode.
 - **Conversion:** Audio with height or other layouts the AAC encoder rejects (such as 7.1.4) is now downmixed to a supported layout instead of failing. AV1 CPU presets are limited to 0-9.
+- **Conversion:** Audio presets on a file with no audio track now say so instead of reporting a missing video track.
+- **Files:** TS, MTS, M2TS, MXF, OGV, VOB, ASF, 3G2 and GIF files can now be picked and dropped.
 - **Remux:** MKV remux skips data streams such as camera timecode and converts MP4 subtitles to SRT. AVI sources with B-frames remux to MP4 and MKV without errors or dropped frames.
 - **File recovery:** CONV2 verifies the output before trashing an original. It retains changed sources, preserves incomplete recoveries and reports when a selected output folder is unavailable.
 - **Desktop:** Finder opens media during startup or while Settings is open. A failed single-file conversion offers Retry, and keyboard focus stays in the active dialog.

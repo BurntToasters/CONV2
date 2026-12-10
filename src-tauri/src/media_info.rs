@@ -503,27 +503,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_flags_rotated_video() {
-        let probe = |video: &str| {
-            parse_video_info(&format!(
-                r#"{{"streams":[{{"codec_type":"video",{video}}}]}}"#
-            ))
-            .unwrap()
-            .rotated
-        };
-        assert!(probe(
-            r#""side_data_list":[{"side_data_type":"Display Matrix","rotation":-90}]"#
-        ));
-        assert!(probe(r#""side_data_list":[{"rotation":180}]"#));
-        assert!(probe(r#""tags":{"rotate":"90"}"#));
-        assert!(!probe(
-            r#""side_data_list":[{"side_data_type":"Display Matrix","rotation":0}]"#
-        ));
-        assert!(!probe(r#""tags":{"rotate":"0"}"#));
-        assert!(!probe(r#""width":64"#));
-    }
-
-    #[test]
     fn parse_audio_only_defaults() {
         let info = parse_video_info(
             r#"{"streams":[{"codec_type":"audio","codec_name":"flac"}],

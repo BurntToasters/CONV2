@@ -290,6 +290,22 @@ describe("CONV2 main window", () => {
     await waitForAppReady();
   });
 
+  // A failed test must not leave a running queue for the next one.
+  afterEach(async () => {
+    const snapshot = await api("getQueueSnapshot").catch(() => null);
+    if (!snapshot?.active) return;
+    await api("cancelConversion", false);
+    await browser.waitUntil(
+      async () => !(await api("getQueueSnapshot"))?.active,
+      {
+        timeout: 60_000,
+        interval: 300,
+        timeoutMsg: "the leftover queue never stopped after a cancel",
+      },
+    );
+    await helper("resetCollected");
+  });
+
   after(() => {
     if (RESULTS_PATH) {
       fs.writeFileSync(RESULTS_PATH, `${JSON.stringify(results, null, 2)}\n`);
@@ -592,6 +608,7 @@ describe("CONV2 main window", () => {
     assert.equal(slice.status, 0);
     const admittedHash = sha256File(original);
     const replacement = "replacement bytes";
+    const identitySwap = process.platform === "win32" ? "mtime" : "rename";
     let publishedHash;
     await api("saveSettings", { moveOriginalToTrashOnSuccess: true });
     try {
@@ -610,17 +627,32 @@ describe("CONV2 main window", () => {
           timeoutMsg: "conversion must have opened the original",
         },
       );
-      fs.renameSync(original, original + ".held");
-      fs.writeFileSync(original, replacement);
+      if (identitySwap === "mtime") {
+        // Windows forbids renaming an open input; a new mtime still breaks identity.
+        const stamp = new Date(fs.statSync(original).mtimeMs + 3_600_000);
+        fs.utimesSync(original, stamp, stamp);
+      } else {
+        fs.renameSync(original, original + ".held");
+        fs.writeFileSync(original, replacement);
+      }
       const { final } = await waitForQueueEnd();
       assert.equal(final.items[0].status, "done");
-      assert.equal(fs.readFileSync(original, "utf8"), replacement);
-      assert.equal(sha256File(original + ".held"), admittedHash);
+      if (identitySwap === "mtime") {
+        assert.ok(
+          fs.existsSync(original),
+          "the changed original is not trashed",
+        );
+        assert.equal(sha256File(original), admittedHash);
+      } else {
+        assert.equal(fs.readFileSync(original, "utf8"), replacement);
+        assert.equal(sha256File(original + ".held"), admittedHash);
+      }
       publishedHash = sha256File(final.items[0].outputPath);
     } finally {
       await api("saveSettings", { moveOriginalToTrashOnSuccess: false });
     }
     record("output-naming", {
+      identitySwap,
       admittedSha256: admittedHash,
       replacementSha256: sha256File(original),
       convertedSha256: publishedHash,
@@ -1081,6 +1113,138 @@ describe("CONV2 main window", () => {
       });
     }
     record("remux-camera-sources", { remuxes: rows });
+  });
+
+  it("refuses audio extraction from a silent video with the right reason", async function () {
+    // Failure modes: the error blames a missing video track; the job reports
+    // done or hangs; an empty or partial audio file is left behind.
+    this.timeout(300_000);
+    const rows = [];
+    for (const id of ["audio-mp3", "audio-aac", "audio-flac"]) {
+      const out = freshOutput(`silent-audio-${id}`);
+      const { final } = await runQueue({
+        inputs: ["video-only.mp4"],
+        presetId: id,
+        outputDirectory: out,
+      });
+      const item = final.items[0];
+      assert.equal(item.status, "failed", `${id} ended ${item.status}`);
+      assert.match(item.error ?? "", /no audio track/i, id);
+      assert.doesNotMatch(item.error ?? "", /no video track/i, id);
+      assert.deepEqual(listOutputs(out), [], `${id} leaves no output`);
+      rows.push({ preset: id, error: item.error });
+    }
+    record("silent-audio-extract", { refusals: rows });
+  });
+
+  it("accepts, converts and remuxes transport-stream, MXF and GIF inputs", async function () {
+    // Failure modes: the picker or drop refuses the extension; a 4:2:2 or
+    // paletted source reaches H.264 unconverted; a TS remux drops frames;
+    // a text file slips through the widened filter.
+    this.timeout(600_000);
+    const newInputs = ["clip.ts", "clip.mts", "clip.mxf", "clip.gif"];
+    const names = async () => {
+      const found = [];
+      for (const element of await $$(
+        ".selected-file-item .selected-file-name",
+      )) {
+        found.push(await element.getText());
+      }
+      return found;
+    };
+    const expectListed = async (label) => {
+      await browser
+        .waitUntil(async () => (await names()).length === newInputs.length, {
+          timeout: 5000,
+          interval: 100,
+        })
+        .catch(() => undefined);
+      assert.deepEqual(await names(), newInputs, label);
+      assert.doesNotMatch(
+        (await $("#statusMessage").getAttribute("class")) ?? "",
+        /visible/,
+        `${label} hides the refusal`,
+      );
+    };
+    const clearList = async () => {
+      if (await $("#clearSelectedFilesBtn").isDisplayed()) {
+        await $("#clearSelectedFilesBtn").click();
+      }
+    };
+    try {
+      await clearList();
+      // Refuse first: later successful picks clear the error status.
+      await helper("stubInputFiles", [FILES["notes.txt"]]);
+      await $("#browseFilesBtn").click();
+      await browser.pause(300);
+      assert.match(
+        await $("#statusMessage").getText(),
+        /Unsupported file type/,
+      );
+      assert.deepEqual(await names(), [], "notes.txt is not listed");
+
+      await helper(
+        "stubInputFiles",
+        newInputs.map((name) => FILES[name]),
+      );
+      await $("#browseFilesBtn").click();
+      await expectListed("file picker");
+      await clearList();
+
+      await browser.execute(
+        async (paths) => {
+          await window.__TAURI__.core.invoke("e2e_emit_drag_drop", { paths });
+        },
+        newInputs.map((name) => FILES[name]),
+      );
+      await expectListed("drag-drop");
+      await clearList();
+    } finally {
+      await helper("restoreDialogs");
+      await clearList();
+      // Hiding keeps the error class and text; later tests read them.
+      await browser.execute(() => {
+        const status = document.getElementById("statusMessage");
+        status.className = "status-message";
+        status.querySelector(".status-text")?.replaceChildren();
+      });
+    }
+
+    const converted = [];
+    for (const input of newInputs) {
+      const out = freshOutput(`input-types-${input}`);
+      const { final } = await runQueue({
+        inputs: [input],
+        presetId: "h264-fast",
+        outputDirectory: out,
+      });
+      const item = final.items[0];
+      assert.equal(item.status, "done", `${input}: ${item.error ?? ""}`);
+      const video = videoOf(probe(item.outputPath));
+      assert.equal(video?.codec_name, "h264", `${input} codec`);
+      assert.equal(video?.pix_fmt, "yuv420p", `${input} pix_fmt`);
+      converted.push({ input, codec: video.codec_name, pixFmt: video.pix_fmt });
+    }
+
+    const sourceFrames = countVideoFrames(FILES["clip.ts"]);
+    const remuxed = [];
+    for (const id of ["remux-mkv", "remux-mp4"]) {
+      const out = freshOutput(`input-types-${id}`);
+      const { final } = await runQueue({
+        inputs: ["clip.ts"],
+        presetId: id,
+        outputDirectory: out,
+      });
+      const item = final.items[0];
+      assert.equal(item.status, "done", `${id} clip.ts: ${item.error ?? ""}`);
+      assert.equal(
+        countVideoFrames(item.outputPath),
+        sourceFrames,
+        `${id} keeps every video frame`,
+      );
+      remuxed.push({ preset: id, frames: sourceFrames });
+    }
+    record("input-types", { inputs: newInputs, converted, remuxed });
   });
 
   it("merges, validates, persists and resets settings", async () => {
