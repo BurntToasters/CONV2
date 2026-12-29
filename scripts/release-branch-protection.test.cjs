@@ -96,7 +96,7 @@ test("unprotected release branches fail closed", () => {
   };
   assert.throws(
     () => assertReleaseBranchProtection("main", { api, env: {} }),
-    /main is not protected/,
+    /main returned HTTP 404/,
   );
 });
 
@@ -129,8 +129,12 @@ test("CI gate aggregates every independent proof check", () => {
     ),
     "utf8",
   );
+  assert.match(workflow, /^  scheduled-gate:\r?$/m);
   assert.match(workflow, /^  ci-gate:\r?$/m);
-  assert.match(workflow, /^    if: \$\{\{ always\(\) \}\}\r?$/m);
+  assert.match(
+    workflow,
+    /^    if: \$\{\{ always\(\) && github\.event_name != 'schedule' \}\}\r?$/m,
+  );
   for (const job of [
     "commit-message-policy",
     "quality-gate",

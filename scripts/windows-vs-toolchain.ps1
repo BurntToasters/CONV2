@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 Set-StrictMode -Version Latest
 
 function Get-CONV2VisualStudioInstallations {
@@ -9,16 +9,18 @@ function Get-CONV2VisualStudioInstallations {
     $raw = (& $vswhere -all -prerelease -products * -format json 2>$null | Out-String).Trim()
     if ($raw) {
       foreach ($entry in @($raw | ConvertFrom-Json)) {
+        if ($null -eq $entry -or -not ($entry.PSObject.Properties.Name -contains 'installationPath')) { continue }
         $path = [string]$entry.installationPath
         if (-not $path -or -not (Test-Path -LiteralPath $path)) { continue }
         $line = ''
-        if ($entry.catalog -and $entry.catalog.productLineVersion) {
+        if (($entry.PSObject.Properties.Name -contains 'catalog') -and $entry.catalog -and ($entry.catalog.PSObject.Properties.Name -contains 'productLineVersion') -and $entry.catalog.productLineVersion) {
           $line = [string]$entry.catalog.productLineVersion
         }
+        $version = if ($entry.PSObject.Properties.Name -contains 'installationVersion') { [string]$entry.installationVersion } else { '' }
         [void]$installs.Add(
           [pscustomobject]@{
             Path    = $path
-            Version = [string]$entry.installationVersion
+            Version = $version
             Line    = $line
           }
         )

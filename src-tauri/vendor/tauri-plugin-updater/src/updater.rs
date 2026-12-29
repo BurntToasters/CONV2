@@ -1051,9 +1051,13 @@ impl Update {
         mut on_chunk: C,
         on_download_finish: D,
     ) -> Result<Vec<u8>> {
-        // not enforced (unlike for the endpoints) as that would break existing releases, but the
-        // artifact then travels in plaintext: only its signature protects it
-        // TODO(v3): enforce it
+        #[cfg(not(debug_assertions))]
+        if self.download_url.scheme() != "https"
+            && !self.context.config.dangerous_insecure_transport_protocol
+        {
+            return Err(Error::InsecureTransportProtocol);
+        }
+        #[cfg(debug_assertions)]
         if self.download_url.scheme() != "https"
             && !self.context.config.dangerous_insecure_transport_protocol
         {
@@ -1070,6 +1074,9 @@ impl Update {
         }
 
         let mut request = ClientBuilder::new().user_agent(UPDATER_USER_AGENT);
+        if self.download_url.scheme() == "https" {
+            request = request.https_only(true);
+        }
         if self.context.config.dangerous_accept_invalid_certs {
             request = request.danger_accept_invalid_certs(true);
         }

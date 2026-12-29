@@ -25,7 +25,11 @@ function run(workspace, script, args) {
     [path.join(workspace, "scripts", script), ...args],
     {
       cwd: workspace,
-      env: { ...process.env, FFMPEG_ALLOW_CHECKSUM_GENERATION: "1" },
+      env: {
+        ...process.env,
+        FFMPEG_ALLOW_CHECKSUM_GENERATION: "1",
+        CONV2_ACK_UNVERIFIED_FFMPEG: "1",
+      },
       stdio: "inherit",
     },
   );

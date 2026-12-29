@@ -17,14 +17,13 @@
     </p>
     <p>Features:</p>
     <ul>
-      <li>Multiple conversion presets: AV1, H.264, H.265/HEVC, Remux, GIF, and Audio extraction</li>
-      <li>Hardware acceleration support: NVIDIA NVENC, AMD AMF, Intel Quick Sync, and Apple VideoToolbox</li>
+      <li>Multiple conversion presets: AV1, H.264, H.265/HEVC, AVI, Remux, GIF, Animated WebP, and Audio extraction</li>
+      <li>Hardware acceleration support: NVIDIA NVENC, AMD AMF/VAAPI, Intel Quick Sync/VAAPI, Qualcomm Media Foundation, and Apple VideoToolbox</li>
       <li>Batch conversion queue with per-file status, CPU fallback, and retry for failed items</li>
       <li>Drag and drop multi-file selection</li>
       <li>Real-time progress with ETA, speed, and taskbar/dock integration</li>
       <li>Skippable first-launch setup tour; replay from Settings</li>
       <li>Dark, Light, and Custom theme packs; optional completion notifications</li>
-      <li>Batch conversion with per-file progress and cancellation</li>
       <li>Configurable output directory and distribution-managed updates</li>
     </ul>
   </description>

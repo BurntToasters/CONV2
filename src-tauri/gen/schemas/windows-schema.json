@@ -387,6 +387,12 @@
           "markdownDescription": "Enables the e2e_configure_updater command without any pre-configured scope."
         },
         {
+          "description": "Enables the e2e_emit_drag_drop command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-e2e-emit-drag-drop",
+          "markdownDescription": "Enables the e2e_emit_drag_drop command without any pre-configured scope."
+        },
+        {
           "description": "Enables the e2e_emit_stale_conversion_events command without any pre-configured scope.",
           "type": "string",
           "const": "allow-e2e-emit-stale-conversion-events",
@@ -589,6 +595,12 @@
           "type": "string",
           "const": "deny-e2e-configure-updater",
           "markdownDescription": "Denies the e2e_configure_updater command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the e2e_emit_drag_drop command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-e2e-emit-drag-drop",
+          "markdownDescription": "Denies the e2e_emit_drag_drop command without any pre-configured scope."
         },
         {
           "description": "Denies the e2e_emit_stale_conversion_events command without any pre-configured scope.",

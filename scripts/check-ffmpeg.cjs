@@ -67,7 +67,7 @@ function normalizeArch(value) {
 
 function usage() {
   console.error(
-    "Usage: node scripts/check-ffmpeg.cjs [--all] [--current] [--target <platform:arch>]... [--generate-checksums] [--require-checksums]\n" +
+    "Usage: node scripts/check-ffmpeg.cjs [--all] [--current] [--target <platform:arch>]... [--generate-checksums] [--require-checksums] [--allow-missing]\n" +
       "  Checksum mismatches are warnings by default; add --require-checksums to make them fatal.",
   );
   process.exit(1);
@@ -117,6 +117,7 @@ function parseArgs(args) {
   let includeCurrent = false;
   let generateChecksums = false;
   let requireChecksums = false;
+  let allowMissing = false;
   const targets = [];
 
   for (let i = 0; i < args.length; i += 1) {
@@ -135,6 +136,10 @@ function parseArgs(args) {
     }
     if (arg === "--require-checksums") {
       requireChecksums = true;
+      continue;
+    }
+    if (arg === "--allow-missing") {
+      allowMissing = true;
       continue;
     }
     if (arg === "--target") {
@@ -174,7 +179,12 @@ function parseArgs(args) {
     resolvedTargets = dedupeTargets(targets);
   }
 
-  return { targets: resolvedTargets, generateChecksums, requireChecksums };
+  return {
+    targets: resolvedTargets,
+    generateChecksums,
+    requireChecksums,
+    allowMissing,
+  };
 }
 
 function computeSha256(filePath) {
@@ -220,8 +230,13 @@ function generateChecksumManifest(targets) {
   console.log(`Checksums written to resources/ffmpeg/checksums.json`);
 }
 
-function validateTargets(targets, requireChecksums = false) {
+function validateTargets(
+  targets,
+  requireChecksums = false,
+  allowMissing = false,
+) {
   const missing = [];
+  const present = [];
   const checksumErrors = [];
   const manifest = loadChecksums();
 
@@ -253,6 +268,7 @@ function validateTargets(targets, requireChecksums = false) {
         );
         continue;
       }
+      present.push(`${target.platform}:${target.arch} -> ${relativePath}`);
 
       if (!manifest) {
         continue;
@@ -300,7 +316,7 @@ function validateTargets(targets, requireChecksums = false) {
     }
   }
 
-  if (missing.length > 0) {
+  if (missing.length > 0 && !(allowMissing && present.length === 0)) {
     console.error("\nFFmpeg/ffprobe prebuild check failed.");
     console.error("Missing required binaries for target architectures:");
     for (const item of missing) {
@@ -310,6 +326,11 @@ function validateTargets(targets, requireChecksums = false) {
       "\nSee resources/ffmpeg/README.md for the required structure.",
     );
     process.exit(1);
+  }
+  if (missing.length > 0 && allowMissing && present.length === 0) {
+    console.warn(
+      "[check-ffmpeg] Host binaries absent (--allow-missing); checksums.json validated.",
+    );
   }
 
   if (checksumErrors.length > 0) {
@@ -359,6 +380,7 @@ function main() {
     targets,
     generateChecksums: shouldGenerate,
     requireChecksums,
+    allowMissing,
   } = parseArgs(process.argv.slice(2));
   if (shouldGenerate) {
     if (process.env.FFMPEG_ALLOW_CHECKSUM_GENERATION !== "1") {
@@ -369,10 +391,10 @@ function main() {
       );
       process.exit(1);
     }
-    validateTargets(targets, requireChecksums);
+    validateTargets(targets, requireChecksums, false);
     generateChecksumManifest(targets);
   } else {
-    validateTargets(targets, requireChecksums);
+    validateTargets(targets, requireChecksums, allowMissing);
   }
   const checksumNote = loadChecksums()
     ? " (checksums verified)"

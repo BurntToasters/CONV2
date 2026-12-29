@@ -106,6 +106,16 @@ function readChangelogReleaseBody(
       "CHANGELOG.md has no " + heading + " section for this version.",
     );
   }
+  const topmost = /^## Changes in `([^`\r\n]+):`/m.exec(body);
+  if (!topmost || topmost[1] !== "v" + version) {
+    throw new Error(
+      "CHANGELOG.md " +
+        heading +
+        " must be the topmost version section, but the topmost is " +
+        (topmost ? "`" + topmost[1] + ":`" : "missing") +
+        ". Move this version's section to the top of CHANGELOG.md.",
+    );
+  }
   const next = body.indexOf("\n## Changes in `", start + heading.length);
   const section = body.slice(start, next === -1 ? body.length : next).trim();
   if (!section.slice(heading.length).trim()) {
@@ -385,8 +395,7 @@ async function ensureDraftRelease() {
       "POST",
       "/repos/" + REPO_OWNER + "/" + REPO_NAME + "/releases",
       {
-        // Match electron-builder's createRelease() so it reuses this draft:
-        // tag = "v" + version, name defaults to the version, draft:true.
+        // Keep draft tag and title consistent for downstream signing VMs.
         tag_name: TAG_NAME,
         target_commitish: commit,
         name: VERSION,

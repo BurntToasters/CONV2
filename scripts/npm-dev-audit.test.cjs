@@ -2,7 +2,11 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { evaluateAudit, resolveAuditRoot } = require("./npm-dev-audit.cjs");
+const {
+  REVIEW_EXPIRES,
+  evaluateAudit,
+  resolveAuditRoot,
+} = require("./npm-dev-audit.cjs");
 
 function lockFor(...nodes) {
   return {
@@ -77,7 +81,7 @@ test("a reviewed advisory fails if npm can reach a production node", () => {
   assert.match(result.errors.join("\n"), /not proven dev-only/);
 });
 
-test("new proven-dev-only advisories do not block updates", () => {
+test("new proven-dev-only advisories fail until they are reviewed", () => {
   const report = {
     vulnerabilities: {
       mystery: {
@@ -96,7 +100,10 @@ test("new proven-dev-only advisories do not block updates", () => {
     lockFor("node_modules/mystery"),
     new Date("2026-09-05T00:00:00Z"),
   );
-  assert.deepEqual(result.errors, []);
+  assert.match(
+    result.errors.join("\n"),
+    /unreviewed advisory GHSA-2345-6789-CFGH \(mystery\)/,
+  );
   assert.deepEqual(result.unreviewed, [["GHSA-2345-6789-CFGH", "mystery"]]);
 });
 
@@ -117,7 +124,7 @@ test("reviewed exceptions expire without blocking proven-dev-only findings", () 
   const result = evaluateAudit(
     report,
     lockFor("node_modules/serialize-javascript"),
-    new Date("2026-12-01T00:00:00Z"),
+    new Date(`${REVIEW_EXPIRES}T00:00:00Z`),
   );
   assert.deepEqual(result.errors, []);
   assert.equal(result.reviewExpired, true);

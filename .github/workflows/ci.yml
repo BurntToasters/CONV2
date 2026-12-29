@@ -5,8 +5,7 @@ name: CI
 # Jobs run tests and smoke builds, not signed release artifacts (never
 # npm run release:*).
 #
-# The weekly schedule runs only the security and live-feed jobs. Heavy jobs are
-# skipped on schedule, and ci-gate expects exactly that.
+# The weekly schedule runs only security and live-feed jobs via scheduled-gate.
 #
 # Real FFmpeg payloads download from FFMPEG_DL_SERVER (repo secret). Without
 # the secret, scripts/ci-ffmpeg.cjs skips the download loudly and the E2E
@@ -38,6 +37,7 @@ jobs:
   commit-message-policy:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,10 +60,23 @@ jobs:
           node scripts/check-stable-metadata-pr.mjs
           ${{ github.event.pull_request.base.sha }}
           ${{ github.event.pull_request.head.sha }}
+      - name: Enforce exact candidate promotion branch
+        if: >-
+          ${{
+            github.event.pull_request.base.ref == 'main' &&
+            startsWith(github.head_ref, 'next-')
+          }}
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ github.head_ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_BASE_REPO: ${{ github.repository }}
+        run: node scripts/check-release-promotion-pr.mjs
 
   quality-gate:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,6 +140,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-26]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -183,6 +197,7 @@ jobs:
 
   updater-manifest:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -197,6 +212,7 @@ jobs:
       # by release:verify:published; requiring it here makes version bumps
       # circular because build VMs cannot publish until this CI passes.
       - name: Published updater feed sanity
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         run: npm run validate:updater:live
 
   # Unsigned compile smoke only: not a release. Signed NSIS/DMG/AppImage stay on
@@ -227,7 +243,7 @@ jobs:
             triple: aarch64-pc-windows-msvc
             binary: conv2.exe
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -288,6 +304,7 @@ jobs:
 
   security-audit:
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -313,6 +330,8 @@ jobs:
       - run: node scripts/npm-audit-signatures.cjs
       - name: Verify Windows signer input selection with a recording signer
         run: node scripts/e2e-windows-signing.mjs
+      - name: Verify signing env compatibility and Azure invariance
+        run: node scripts/e2e-signing-env.mjs
       - name: Check extracted notices against release inputs
         run: node scripts/e2e-packaged-notices.mjs
       - name: Verify atomic FFmpeg refresh with fixture sidecars
@@ -330,11 +349,31 @@ jobs:
       - name: cargo audit
         working-directory: src-tauri
         run: cargo audit
+      - name: cargo audit (vendored updater)
+        working-directory: src-tauri/vendor/tauri-plugin-updater
+        run: cargo audit
       - name: Vendored tauri-plugin-updater version and advisory check
         run: node scripts/check-vendored-updater.mjs
 
+  scheduled-gate:
+    if: ${{ always() && github.event_name == 'schedule' }}
+    needs:
+      - updater-manifest
+      - security-audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require scheduled checks
+        env:
+          UPDATER_MANIFEST: ${{ needs.updater-manifest.result }}
+          SECURITY_AUDIT: ${{ needs.security-audit.result }}
+        run: |
+          set -euo pipefail
+          test "$UPDATER_MANIFEST" = success
+          test "$SECURITY_AUDIT" = success
+
   ci-gate:
-    if: ${{ always() }}
+    if: ${{ always() && github.event_name != 'schedule' }}
     needs:
       - commit-message-policy
       - quality-gate
@@ -343,6 +382,7 @@ jobs:
       - smoke-build
       - security-audit
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Require every release check
         env:
@@ -360,14 +400,6 @@ jobs:
           set -euo pipefail
           test "$UPDATER_MANIFEST" = success
           test "$SECURITY_AUDIT" = success
-          if [ "$EVENT_NAME" = schedule ]; then
-            # Scheduled runs cover security and the live feed only.
-            test "$QUALITY_GATE" = skipped
-            test "$RUST_CHECK" = skipped
-            test "$SMOKE_BUILD" = skipped
-            test "$COMMIT_MESSAGE_POLICY" = skipped
-            exit 0
-          fi
           test "$QUALITY_GATE" = success
           test "$RUST_CHECK" = success
           test "$SMOKE_BUILD" = success

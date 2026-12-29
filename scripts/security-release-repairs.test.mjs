@@ -423,5 +423,5 @@ test("the two beta-2 unreviewed dev advisories no longer resolve to affected loc
   assert.match(audit, /GHSA-C475-QRG2-PJ4R/);
   assert.match(audit, /GHSA-VFJ7-8CJW-P6XM/);
   assert.match(audit, /deeply nested brace|stack overflow/i);
-  assert.match(audit, /2026-12-01/);
+  assert.match(audit, /2027-03-01/);
 });

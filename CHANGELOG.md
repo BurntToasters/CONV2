@@ -1,14 +1,12 @@
 # ⬇️ Downloads
 
-<!--
 > [!NOTE]
-> 🅱️ This is a Beta
--->
+> 🅱️ This is a Beta build.
 
 | <img height="20" src="https://github.com/user-attachments/assets/340d360e-79b1-4c70-bfab-d944085f75df" /> Windows                                                                                                      | <img height="20" src="https://github.com/user-attachments/assets/42d7e887-4616-4e8c-b1d3-e44e01340f8c" /> macOS | <img height="20" src="https://github.com/user-attachments/assets/e0cc4f33-4516-408b-9c5c-be71a3ac316b" /> Linux                                                       |
 | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Setup:** [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-Win-x64-Setup.exe) / [arm64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-Win-arm64-Setup.exe) | **[Universal DMG](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-macOS-universal.dmg)**  | **AppImage:** [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-Linux-x86_64.AppImage)             |
-| <div align="center"><!--<a href="#"><img src="https://get.microsoft.com/images/en-us%20light.svg" width="150"/></a>--></div>                                                                                         | **[Universal ZIP](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-macOS-universal.zip)**  | **Flatpak sideload:** [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-Linux-x64.flatpak)         |
+| **Setup:** [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-Win-x64-Setup.exe) / [arm64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-Win-arm64-Setup.exe) | **DMG:** [Universal](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-macOS-universal.dmg) / [arm64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-macOS-arm64.dmg) / [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-macOS-x64.dmg) | **AppImage:** [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-Linux-x86_64.AppImage)             |
+| <div align="center"><!--<a href="#"><img src="https://get.microsoft.com/images/en-us%20light.svg" width="150"/></a>--></div>                                                                                         | **ZIP:** [Universal](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-macOS-universal.zip) / [arm64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-macOS-arm64.zip) / [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-macOS-x64.zip) | **Flatpak sideload:** [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-Linux-x64.flatpak)         |
 
 ### ℹ️ Enjoying CONV2? Consider [❤️ Supporting Me! ❤️](https://rosie.run/support)
 
@@ -68,22 +66,11 @@
 - In-App Updates
 - Windows, macOS, and Linux Support
 - Minimalist UI
-- Minimal Bloat (besides the part that its electron-based)
+- Minimal Bloat (built on Tauri 2)
 - Quick Video Presets
 - Advanced Settings
 - Light and Dark Mode
 - And More!
-
----
-
-### MSI Installer Support
-
-> [!IMPORTANT]
-> **Enterprise Users:** We now support Windows X64/ARM64 `.MSI` installers for MDM/AD deployment.
->
-> - **.MSI installers do NOT support auto-updates.** You must deploy the new MSI manually.
-> - These are strictly for enterprise management; standard users should use the **EXE** above.
-> - _Files available in the "Assets" dropdown below._
 
 ---
 

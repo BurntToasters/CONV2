@@ -260,7 +260,7 @@ function cloneAdvisoryDb(url) {
     );
   const sparse = spawnSync(
     "git",
-    ["-C", dir, "sparse-checkout", "set", path.join("crates", CRATE)],
+    ["-C", dir, "sparse-checkout", "set", `crates/${CRATE}`],
     { encoding: "utf8", env, timeout: 180_000 },
   );
   if (sparse.status !== 0)

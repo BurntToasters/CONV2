@@ -553,9 +553,9 @@ test("the package.json Store scripts build no-bundle with the Store channel, the
 });
 
 test("the cargo-safe-update test list includes this file and the e2e-only test", () => {
-  const list = scripts()["test:cargo-safe-update"];
-  assert.ok(list.includes("scripts/msstore-pack.test.mjs"));
-  assert.ok(list.includes("scripts/test-e2e-only.test.mjs"));
+  const pkgScripts = scripts();
+  assert.equal(pkgScripts["test:cargo-safe-update"], "npm run test:scripts");
+  assert.equal(pkgScripts["test:scripts"], 'node --test "scripts/*.test.*"');
 });
 
 test("the Cargo package name is the exe name (conv2)", () => {

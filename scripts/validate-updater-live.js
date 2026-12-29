@@ -6,7 +6,7 @@
  * Usage:
  *   node scripts/validate-updater-live.js --shape-only
  *   node scripts/validate-updater-live.js --expected-version=current
- *   EXPECTED_UPDATER_VERSION=0.6.0-beta.16 \
+ *   EXPECTED_UPDATER_VERSION=2.0.0-beta.1 \
  *     REQUIRED_UPDATER_TARGETS=windows-beta-x86_64 \
  *     node scripts/validate-updater-live.js
  *

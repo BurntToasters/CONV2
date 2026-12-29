@@ -618,7 +618,7 @@ fn normalize_output_directory(value: Option<&Value>) -> String {
         return String::new();
     };
     let trimmed = text.trim();
-    if trimmed.is_empty() || !std::path::Path::new(trimmed).is_absolute() {
+    if trimmed.is_empty() || crate::validation::resolve_absolute(trimmed).is_none() {
         return String::new();
     }
     let mut normalized = std::path::PathBuf::new();

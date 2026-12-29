@@ -48,7 +48,7 @@ patch -p1 -d <pristine-2.14.1-dir> -i CONV2.patch
 | `src/appimage_install.rs` | new | Validates an AppImage before it replaces the live file: ELF class, machine and entrypoint checks, squashfs and ISO9660 structure for Type 2 images. Stages in a private `0o700` work directory, retains a backup of the live inode, renames the stage over the live path atomically, then retires the backup once validation and directory sync succeed. Used on Linux and BSD only. |
 | `src/appimage_archive.rs` | new | Bounded `.tar.gz` extraction for AppImage updates: entry-count limit, total decompressed-byte limit, exactly one regular `.AppImage` member, no links, truncation detection. Used on Linux and BSD. Its `BoundedArchiveReader` (decompressed-byte cap, tar end-block and trailing-data check) also bounds macOS app extraction. The module is compiled on macOS without the `zip` feature, because its `flate2` and `tar` dependencies are unconditional there. On Linux and BSD it still needs `zip`. |
 | `src/updater.rs` | modified | See details below. |
-| `src/lib.rs` | modified | Adds `mod install_safety;`. Plumbs the fallible `on_before_exit` hook and a new `on_windows_installer_launched` hook into the updater state. Windows cleanup now runs from the launched hook, not before launch. Calls `configure_ssl_env_once()` from the plugin setup hook (main thread) so the Linux trust-store fallback is applied before worker threads read the environment. |
+| `src/lib.rs` | modified | Adds `mod install_safety;`. Plumbs the fallible `on_before_exit` hook and a new `on_windows_installer_launched` hook into the updater state. Windows cleanup now runs from the launched hook, not before launch. |
 | `src/error.rs` | modified | Adds `Error::BeforeExit(String)` so a failed app-state flush aborts installation and keeps the update retryable. |
 | `Cargo.toml` | modified | Adds the macOS-only `zstd` dependency (`default-features = false`) for per-arch `.app.tar.zst` updates. |
 | `src/commands.rs` | modified | `allow_downgrades` is accepted but ignored (`let _ = allow_downgrades;`). CONV2 decision: the flag cannot select an older release, so the default newer-only comparator always applies. Upstream honours the flag by replacing `version_comparator`. The config-level `allowDowngrades` (`Config::allow_downgrades`, parsed from `tauri.conf`) is not applied either: `lib.rs` does not install the downgrade comparator from it. |
@@ -63,7 +63,8 @@ patch -p1 -d <pristine-2.14.1-dir> -i CONV2.patch
   Upstream exits before launching.
 - Downloads: `MAX_UPDATE_PACKAGE_BYTES` (512 MiB) is enforced on `Content-Length` and on
   the running byte count (`append_download_chunk`). A body longer than its declared length
-  is an error.
+  is an error. In release builds (`cfg!(not(debug_assertions))`), `Update::download` rejects
+  non-`https` download URLs and sets `https_only(true)` when the URL scheme is `https`.
 - Update manifests: `MAX_MANIFEST_BYTES` (1 MiB) is enforced on the declared
   `Content-Length` and on the streamed byte count (`read_update_manifest`); the bounded
   buffer is then parsed with `serde_json::from_slice`. An oversized body or a non-JSON 2xx
@@ -101,7 +102,7 @@ patch -p1 -d <pristine-2.14.1-dir> -i CONV2.patch
   and `zip` 4 to 9, which clears RUSTSEC-2026-0367, -0368 and -0369 against zip 4.6.1. Its `src/`
   is byte-identical to 2.14.0, and no CONV2 source change was needed: `extract_zip` uses only
   `ZipArchive::new`, `extract` and `ZipError`, which zip 9 keeps. The root and vendored locks pin
-  zip 9.5.1 and nix 0.31.3 (zip 9.7.3 was published 2026-11-19, under the 3-day minimum age; nix held at the ROSI pin).
+  zip 9.5.1 and nix 0.31.3 (zip 9.7.3 was published 2026-11-19, under the 3-day minimum age).
 - Rebased onto 2.14.0 (2026-10-17). Upstream 2.14.0 features kept: `Update::verify`,
   `restore_update`, `require_signed_version` and the signed-version checks,
   `configure_client`, `restart_after_install`, and the `updater_parameters` installer argument

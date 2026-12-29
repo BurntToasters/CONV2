@@ -40,11 +40,14 @@ pub fn iso_timestamp(millis: u64) -> String {
 
 fn trim_if_needed(path: &std::path::Path) {
     // Bounded: only the newest half is read, never the whole file.
-    let Ok(mut file) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-    else {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let Ok(mut file) = options.open(path) else {
         return;
     };
     let Ok(metadata) = file.metadata() else {
@@ -67,8 +70,10 @@ fn trim_if_needed(path: &std::path::Path) {
         .position(|byte| *byte == b'\n')
         .map(|index| index + 1)
         .unwrap_or(0);
-    drop(file);
-    let _ = std::fs::write(path, &tail[start..]);
+    let kept = &tail[start..];
+    if file.seek(SeekFrom::Start(0)).is_ok() && file.write_all(kept).is_ok() {
+        let _ = file.set_len(kept.len() as u64);
+    }
 }
 
 fn write_line(level: &str, message: &str) {
@@ -130,7 +135,7 @@ fn append_line(level: &str, line: &str) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     if let Ok(mut file) = options.open(&path) {
         // Home-directory prefixes stay out of the on-disk log, as in v1.

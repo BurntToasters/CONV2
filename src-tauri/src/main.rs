@@ -314,7 +314,9 @@ fn main() {
                 .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
             #[cfg(windows)]
             {
-                if production_integrations_enabled() {
+                if production_integrations_enabled()
+                    && platform::distribution_channel() != "msstore"
+                {
                     let identifier = app.config().identifier.clone();
                     let show_updates = !updater::updates_disabled();
                     if let Ok(exe) = std::env::current_exe() {

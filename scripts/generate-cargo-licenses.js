@@ -41,14 +41,6 @@ const SOURCE_REVISION_OVERRIDES = new Map([
     },
   ],
   [
-    "rustls-platform-verifier-android@0.1.1",
-    {
-      repository: "https://github.com/rustls/rustls-platform-verifier",
-      revision: "28e5e5218cdf64daa6a43ec8d0ae36c4bab82d31",
-      pathInRepository: ".",
-    },
-  ],
-  [
     "winapi-i686-pc-windows-gnu@0.4.0",
     {
       repository: "https://github.com/retep998/winapi-rs",

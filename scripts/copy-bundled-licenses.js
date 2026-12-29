@@ -15,8 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const defaultRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
-// CONV2 bundles FFmpeg only: no yt-dlp pin or per-version license file
-// exists, unlike ROSI which also copied yt-dlp notices here.
+// CONV2 bundles FFmpeg only.
 export function copyBundledNotices(root = defaultRoot) {
   const publicDir = join(root, "public");
   const notices = [
@@ -36,8 +35,7 @@ export function copyBundledNotices(root = defaultRoot) {
       destination: join(publicDir, "ffmpeg-source-offer.txt"),
     },
   ];
-  // No Flatpak Node.js runtime license: ROSI bundled Node.js only as the
-  // yt-dlp JavaScript runtime, and CONV2 ships no yt-dlp in any build.
+  // No Flatpak Node.js runtime license: CONV2 ships FFmpeg only.
 
   mkdirSync(publicDir, { recursive: true });
   const index = [];

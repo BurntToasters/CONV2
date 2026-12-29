@@ -2123,6 +2123,7 @@ describe("CONV2 main window", () => {
             "#formatTabH264",
             "#formatTabH265",
             "#formatTabAvi",
+            "#formatTabWebp",
           ]) {
             await $(tab).click();
             await browser.pause(100);
@@ -2219,6 +2220,44 @@ describe("CONV2 main window", () => {
         violations: surface.violations.length,
       })),
     });
+  });
+
+  it("keeps AVI MP3 bitrate options populated and preserves gpuManualVendor in Auto mode", async () => {
+    const aviCounts = await browser.execute(() =>
+      [
+        "aviBestQualityAudioBitrateKbps",
+        "aviBestCompressionAudioBitrateKbps",
+        "aviBalancedAudioBitrateKbps",
+      ].map((id) => {
+        const el = document.getElementById(id);
+        return {
+          id,
+          count: el ? el.options.length : 0,
+          first: el && el.options[0] ? el.options[0].value : "",
+          last:
+            el && el.options.length > 0
+              ? el.options[el.options.length - 1].value
+              : "",
+        };
+      }),
+    );
+    for (const entry of aviCounts) {
+      assert.equal(entry.count, 14, `${entry.id} should have 14 MP3 options`);
+      assert.equal(entry.first, "32");
+      assert.equal(entry.last, "320");
+    }
+
+    const before = readSettingsFile();
+    await browser.execute(() => {
+      document.getElementById("presetPanelToggle")?.click();
+    });
+    const after = readSettingsFile();
+    assert.equal(
+      after.gpuManualVendor,
+      before.gpuManualVendor,
+      "passive preset interaction should not overwrite gpuManualVendor",
+    );
+    record("avi-options-and-gpu-vendor-guard", { aviCounts });
   });
 
   it("flushes a pending settings save before the main window closes", async () => {

@@ -69,9 +69,20 @@ pub fn existing_file(value: &str) -> Option<String> {
     validate_file_path(value).ok()
 }
 
+fn is_private_v4(address: std::net::Ipv4Addr) -> bool {
+    let octets = address.octets();
+    address.is_loopback()
+        || address.is_private()
+        || address.is_link_local()
+        || address.is_unspecified()
+        || address.is_broadcast()
+        || octets[0] == 0
+        || (octets[0] == 100 && (octets[1] & 0xc0) == 64)
+}
+
 fn is_local_or_private(host: &str) -> bool {
     let host = host.trim_start_matches('[').trim_end_matches(']');
-    let lower = host.to_ascii_lowercase();
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
     if lower == "localhost"
         || lower.ends_with(".local")
         || lower.ends_with(".localhost")
@@ -81,18 +92,13 @@ fn is_local_or_private(host: &str) -> bool {
     }
     if let Ok(address) = lower.parse::<std::net::IpAddr>() {
         return match address {
-            std::net::IpAddr::V4(address) => {
-                address.is_loopback()
-                    || address.is_private()
-                    || address.is_link_local()
-                    || address.is_unspecified()
-                    || address.is_broadcast()
-            }
+            std::net::IpAddr::V4(address) => is_private_v4(address),
             std::net::IpAddr::V6(address) => {
                 address.is_loopback()
                     || address.is_unspecified()
                     || (address.segments()[0] & 0xffc0) == 0xfe80
                     || (address.segments()[0] & 0xfe00) == 0xfc00
+                    || address.to_ipv4_mapped().is_some_and(is_private_v4)
             }
         };
     }
@@ -132,7 +138,13 @@ pub fn redact_paths(text: &str) -> String {
         .ok()
         .filter(|home| !home.is_empty());
     let mut redacted = match home {
-        Some(home) => text.replace(&home, "~"),
+        Some(home) => {
+            if cfg!(windows) {
+                replace_ascii_case_insensitive(text, &home, "~")
+            } else {
+                text.replace(&home, "~")
+            }
+        }
         None => text.to_string(),
     };
     for prefix in ["/Users/", "/home/"] {
@@ -142,12 +154,37 @@ pub fn redact_paths(text: &str) -> String {
     redacted
 }
 
+fn find_prefix(text: &str, prefix: &str, case_insensitive: bool) -> Option<usize> {
+    if !case_insensitive {
+        return text.find(prefix);
+    }
+    let lower_text = text.to_ascii_lowercase();
+    let lower_prefix = prefix.to_ascii_lowercase();
+    lower_text.find(&lower_prefix)
+}
+
+fn replace_ascii_case_insensitive(text: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return text.to_string();
+    }
+    let lower_needle = needle.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = find_prefix(rest, &lower_needle, true) {
+        out.push_str(&rest[..index]);
+        out.push_str(replacement);
+        rest = &rest[index + needle.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Replace `<prefix><user>` with `<prefix>~`. Windows paths keep their
 /// backslashes; Unix prefixes stop at a path separator, quote, colon, or space.
 fn redact_user_prefix(text: &str, prefix: &str, windows: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(index) = rest.find(prefix) {
+    while let Some(index) = find_prefix(rest, prefix, windows) {
         out.push_str(&rest[..index + prefix.len()]);
         let after = &rest[index + prefix.len()..];
         let end = after

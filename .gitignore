@@ -11,7 +11,7 @@ npm-debug.log*
 /coverage/*
 coverage/
 
-licenses.json
+/licenses.json
 **/.*/
 !.github/
 !.githooks/
@@ -64,7 +64,7 @@ flatpak-repo/
 public/licenses.json
 public/licenses-cargo.json
 public/licenses-cargo-unresolved.json
-public/bundled-licenses.json
+public/bundled-/licenses.json
 public/ffmpeg-notice.txt
 public/ffmpeg-license.txt
 public/ffmpeg-source-offer.txt

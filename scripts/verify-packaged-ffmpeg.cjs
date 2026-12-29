@@ -439,6 +439,18 @@ function find7z() {
       // not found; try next
     }
   }
+  if (process.platform === "win32") {
+    const candidates = [
+      process.env.ProgramFiles &&
+        path.join(process.env.ProgramFiles, "7-Zip", "7z.exe"),
+      process.env["ProgramFiles(x86)"] &&
+        path.join(process.env["ProgramFiles(x86)"], "7-Zip", "7z.exe"),
+      "C:\\Program Files\\7-Zip\\7z.exe",
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
   return null;
 }
 
@@ -755,11 +767,12 @@ async function main() {
           // Unsigned app: sidecars are verified by hash only.
         }
       }
+      const expectedTeam = (process.env.APPLE_TEAM_ID || "").trim();
       if (
         app.kind === "mac" &&
         onMac &&
-        process.env.APPLE_TEAM_ID &&
-        hostTeam !== process.env.APPLE_TEAM_ID
+        expectedTeam &&
+        hostTeam !== expectedTeam
       ) {
         throw new Error("Packaged app has an unexpected Apple signing team.");
       }

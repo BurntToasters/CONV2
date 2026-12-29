@@ -27,6 +27,8 @@ const VIDEO_EXTENSIONS: &[&str] = &[
     "m2ts", "mxf", "ogv", "vob", "asf", "3g2", "gif",
 ];
 
+const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "ogg", "m4a", "aac", "opus"];
+
 /// rfd's gtk3 backend (the plugin default) adds case-sensitive `*.ext` globs,
 /// which hide camera `.MP4`/`.MOV` files, so Linux also lists uppercase forms.
 /// Its "All Files" `*` becomes `*.*`, which still hides extensionless files;
@@ -178,7 +180,7 @@ pub fn reveal_path(app: tauri::AppHandle, file_path: FalliblePayload<String>) ->
         crate::logging::warn(&format!(
             "Reveal in file manager failed ({error}); opening the folder instead."
         ));
-        if let Some(dir) = path.parent().filter(|dir| dir.exists()) {
+        if let Some(dir) = path.parent().filter(|dir| dir.is_dir()) {
             let _ = app
                 .opener()
                 .open_path(dir.to_string_lossy().into_owned(), None::<&str>);
@@ -215,14 +217,20 @@ pub async fn select_output_directory(app: tauri::AppHandle) -> IpcResult<Option<
     }
 }
 
-/// Blocking multi-select video picker: v1's dialog filters. Empty on cancel.
+/// Blocking multi-select media picker. Empty on cancel.
 pub fn pick_video_files(app: &tauri::AppHandle) -> Result<Vec<String>, &'static str> {
     let video = filter_extensions(VIDEO_EXTENSIONS);
-    let video: Vec<&str> = video.iter().map(String::as_str).collect();
+    let audio = filter_extensions(AUDIO_EXTENSIONS);
+    let mut media: Vec<&str> = video.iter().map(String::as_str).collect();
+    media.extend(audio.iter().map(String::as_str));
+    let video_refs: Vec<&str> = video.iter().map(String::as_str).collect();
+    let audio_refs: Vec<&str> = audio.iter().map(String::as_str).collect();
     let mut dialog = app
         .dialog()
         .file()
-        .add_filter("Video Files", &video)
+        .add_filter("Media Files", &media)
+        .add_filter("Video Files", &video_refs)
+        .add_filter("Audio Files", &audio_refs)
         .add_filter("All Files", &["*"]);
     if let Some(window) = crate::app_state::main_window() {
         dialog = dialog.set_parent(&window);

@@ -42,6 +42,14 @@ installer is named `CONV2-macOS-{arm64,x64,universal}.{dmg,zip}`.
 The Mac App Store is not part of 2.0. It is tracked in
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
+macOS signing builds normalize legacy CONV2 1 `.env` names automatically via
+`scripts/macos-signing-env.mjs` (`APPLE_APP_SPECIFIC_PASSWORD` ->
+`APPLE_PASSWORD`, `CSC_NAME` -> `APPLE_SIGNING_IDENTITY`, `APPLE_API_KEY_ID` ->
+`APPLE_API_KEY`, and `SSH_USER_PWD` -> `KEYCHAIN_PASSWORD` in
+`scripts/mac-keychain-ssh.sh`). Canonical names take precedence when both are
+set. Windows Azure Artifact Signing uses the standard repository variable names
+listed in `.env.example` without renaming.
+
 ## Linux
 
 - Build the public AppImage on Ubuntu 24.04, the oldest supported glibc

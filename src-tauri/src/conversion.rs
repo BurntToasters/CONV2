@@ -186,9 +186,9 @@ impl Drop for RunGuard {
                 state.child = None;
                 gpu::reset_probe_cancel();
                 *last_snapshot() = None;
+                CANCELLED.store(false, Ordering::SeqCst);
             }
         }
-        CANCELLED.store(false, Ordering::SeqCst);
         IDLE.notify_all();
         // After release: removal retries sleep, and no lock may be held.
         staging::retry_pending_removals();
@@ -420,16 +420,6 @@ fn run_queue(run: u64, request: QueueRequest) -> QueueSnapshot {
         .collect();
 
     let settings = settings::current();
-    let originals: Vec<_> = request
-        .input_paths
-        .iter()
-        .map(|path| {
-            settings
-                .move_original_to_trash_on_success
-                .then(|| FileIdentity::capture(Path::new(path)))
-                .flatten()
-        })
-        .collect();
     let codec =
         command_builders::preset_gpu_codec(request.preset, &settings.advanced_format_settings);
     let show_debug = request
@@ -471,9 +461,14 @@ fn run_queue(run: u64, request: QueueRequest) -> QueueSnapshot {
             ));
         }
 
+        // Capture identity per file without holding open handles across the batch.
+        let original = settings
+            .move_original_to_trash_on_success
+            .then(|| FileIdentity::capture(Path::new(&items[index].input_path)))
+            .flatten();
         let options = ConvertOptions {
             settings: &settings,
-            original: originals[index].as_ref(),
+            original: original.as_ref(),
             suppress_gpu_error_event: true,
             remove_spaces,
             output_directory: request.output_directory.clone(),
@@ -995,7 +990,7 @@ fn convert_one(
     if !outcome.success
         && outcome.error.as_deref() != Some(os_integration::CANCELLED_MESSAGE)
         && outcome.error.as_deref().is_some()
-        && effective_gpu != GpuVendor::Cpu
+        && active_gpu != GpuVendor::Cpu
     {
         if let Some(codec) = codec {
             // v1: errorDetail ?? error, so message-only failures classify too.
@@ -1004,7 +999,7 @@ fn convert_one(
                 .as_deref()
                 .or(outcome.error.as_deref())
                 .unwrap_or("");
-            if let Some(error) = gpu::parse_gpu_error(stderr, effective_gpu, Some(codec)) {
+            if let Some(error) = gpu::parse_gpu_error(stderr, active_gpu, Some(codec)) {
                 outcome.retry_with_cpu_suggested = error.can_retry_with_cpu;
                 if !options.suppress_gpu_error_event {
                     app_state::emit("gpu-encoder-error", error);
@@ -1044,8 +1039,17 @@ fn convert_one(
     outcome
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OsFileId {
+    #[cfg(unix)]
+    Unix { dev: u64, ino: u64 },
+    #[cfg(windows)]
+    Windows { volume_serial: u32, file_index: u64 },
+}
+
+#[derive(Clone, Copy)]
 struct FileIdentity {
-    handle: same_file::Handle,
+    id: OsFileId,
     size: u64,
     modified: std::time::SystemTime,
 }
@@ -1055,10 +1059,36 @@ impl FileIdentity {
         if !std::fs::symlink_metadata(path).ok()?.is_file() {
             return None;
         }
-        let handle = same_file::Handle::from_path(path).ok()?;
-        let meta = handle.as_file().metadata().ok()?;
+        let file = std::fs::File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        #[cfg(unix)]
+        let id = {
+            use std::os::unix::fs::MetadataExt;
+            OsFileId::Unix {
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }
+        };
+        #[cfg(windows)]
+        let id = {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::{
+                GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+            };
+            let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+            let ok =
+                unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, info.as_mut_ptr()) };
+            if ok == 0 {
+                return None;
+            }
+            let info = unsafe { info.assume_init() };
+            OsFileId::Windows {
+                volume_serial: info.dwVolumeSerialNumber,
+                file_index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+            }
+        };
         Some(Self {
-            handle,
+            id,
             size: meta.len(),
             modified: meta.modified().ok()?,
         })
@@ -1066,9 +1096,7 @@ impl FileIdentity {
 
     fn matches(&self, path: &Path) -> bool {
         Self::capture(path).is_some_and(|other| {
-            self.handle == other.handle
-                && self.size == other.size
-                && self.modified == other.modified
+            self.id == other.id && self.size == other.size && self.modified == other.modified
         })
     }
 }
@@ -1112,6 +1140,8 @@ fn maybe_trash_original(
         "-xerror",
         "-progress",
         "pipe:1",
+        "-protocol_whitelist",
+        "file,pipe,crypto,data",
         "-i",
         output,
         "-map",
@@ -1135,31 +1165,8 @@ fn maybe_trash_original(
     if !published.matches(Path::new(output)) || !original.matches(input) || is_cancelled(run) {
         return Err("file changed or queue cancelled during verification".into());
     }
-    let dir = staging::private_directory(
-        input.parent().ok_or("missing input directory")?,
-        "conv2-original-",
-    )
-    .map_err(|e| e.to_string())?;
-    let path = dir
-        .path()
-        .join(input.file_name().ok_or("missing input name")?);
-    std::fs::rename(input, &path).map_err(|e| e.to_string())?;
-    // Retain the directory on every failure after moving the file.
-    let recovery = dir.keep();
-    let result = if original.matches(&path) && !is_cancelled(run) {
-        trash::delete(&path).map_err(|e| e.to_string())
-    } else {
-        Err("input changed or queue cancelled".into())
-    };
-    if let Err(reason) = result {
-        if staging::install_no_replace(&path, input).is_err() {
-            return Err(format!("{reason}. File preserved at {}", path.display()));
-        }
-        let _ = std::fs::remove_dir(recovery);
-        return Err(reason);
-    }
-    let _ = std::fs::remove_dir(recovery);
-    Ok(())
+    // Delete the real path directly so OS Trash keeps the original folder for Restore.
+    trash::delete(input).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -1751,18 +1758,7 @@ fn is_dir_writable(dir: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        let probe = dir.join(format!(".conv2-write-test-{}", std::process::id()));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&probe)
-        {
-            Ok(_) => {
-                let _ = std::fs::remove_file(&probe);
-                true
-            }
-            Err(_) => false,
-        }
+        tempfile::NamedTempFile::new_in(dir).is_ok()
     }
     #[cfg(not(any(unix, windows)))]
     {

@@ -144,13 +144,13 @@ test("license recovery recognizes British LICENCE filenames", () => {
 
 test("license recovery uses only pinned source revisions for omitted VCS metadata", () => {
   const revision = sourceRevisionForPackage({
-    name: "rustls-platform-verifier-android",
-    version: "0.1.1",
-    repository: "https://github.com/rustls/rustls-platform-verifier",
+    name: "libappindicator-sys",
+    version: "0.9.0",
+    repository: "https://github.com/tauri-apps/libappindicator-rs",
   });
   assert.deepEqual(
     revision,
-    SOURCE_REVISION_OVERRIDES.get("rustls-platform-verifier-android@0.1.1"),
+    SOURCE_REVISION_OVERRIDES.get("libappindicator-sys@0.9.0"),
   );
   assert.equal(
     sourceRevisionForPackage({ name: "unknown", version: "1.0.0" }),

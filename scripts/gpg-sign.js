@@ -949,7 +949,46 @@ function generateChecksums(files) {
   return outputs;
 }
 
-function signFile(filePath) {
+function resolveGpgExecutable() {
+  const override = String(process.env.CONV2_GPG || "").trim();
+  if (override) {
+    if (!fs.existsSync(override)) {
+      throw new Error(`CONV2_GPG points at a missing file: ${override}`);
+    }
+    return override;
+  }
+  const probe = spawnSync("gpg", ["--version"], { encoding: "utf8" });
+  if (!probe.error && probe.status === 0) return "gpg";
+  if (process.platform === "win32") {
+    const roots = [
+      process.env.ProgramFiles,
+      process.env.ProgramW6432,
+      process.env["ProgramFiles(x86)"],
+      "C:\\Program Files",
+    ].filter(Boolean);
+    for (const base of new Set(roots)) {
+      const candidate = path.win32.join(base, "Git", "usr", "bin", "gpg.exe");
+      if (fs.existsSync(candidate)) {
+        const check = spawnSync(candidate, ["--version"], { encoding: "utf8" });
+        if (!check.error && check.status === 0) return candidate;
+      }
+    }
+  }
+  throw new Error("gpg not found. Install GnuPG and try again.");
+}
+
+function gpgArgPath(filePath, command) {
+  if (process.platform !== "win32") return filePath;
+  const isMsys = /\/git\/usr\/bin\/gpg(\.exe)?$/i.test(
+    command.replace(/\\/g, "/"),
+  );
+  if (!isMsys) return filePath;
+  const resolved = path.win32.resolve(filePath).replace(/\\/g, "/");
+  const drive = /^([A-Za-z]):\/(.*)$/.exec(resolved);
+  return drive ? `/${drive[1].toLowerCase()}/${drive[2]}` : resolved;
+}
+
+function signFile(filePath, gpgCommand = resolveGpgExecutable()) {
   const asc = `${filePath}.asc`;
   const args = ["--batch", "--yes", "--armor", "--detach-sign"];
   if (GPG_KEY_ID) {
@@ -959,9 +998,13 @@ function signFile(filePath) {
   if (usePassphraseStdin) {
     args.push("--pinentry-mode", "loopback", "--passphrase-fd", "0");
   }
-  args.push("--output", asc, filePath);
+  args.push(
+    "--output",
+    gpgArgPath(asc, gpgCommand),
+    gpgArgPath(filePath, gpgCommand),
+  );
 
-  const result = spawnSync("gpg", args, {
+  const result = spawnSync(gpgCommand, args, {
     stdio: "pipe",
     input: usePassphraseStdin ? `${GPG_PASSPHRASE}\n` : undefined,
     timeout: 120_000,
@@ -1096,7 +1139,11 @@ async function downloadUrlToFile(url, destination) {
     Accept: "application/octet-stream",
     "User-Agent": "CONV2-Release",
   };
-  const response = await fetch(url, { headers, redirect: "follow" });
+  const response = await githubCli.fetchWithTimeout(
+    url,
+    { headers, redirect: "follow" },
+    { timeoutMs: 10 * 60 * 1000 },
+  );
   if (!response.ok) {
     throw new Error(`Download ${url} failed with HTTP ${response.status}.`);
   }
@@ -1387,9 +1434,11 @@ async function uploadAssetWithReplace(
       (asset) => asset?.name === fileName && typeof asset.id === "number",
     );
     if (!existing) throw err;
-    if (!release.draft && !allowPublishedReplace) {
+    if (!release.draft) {
       throw new Error(
-        `Refusing to replace existing asset "${fileName}" on published release ${TAG}. Set ALLOW_ASSET_REPLACE=true to override.`,
+        allowPublishedReplace
+          ? `Asset "${fileName}" appeared on published release ${TAG} during the upload. Run the upload again to replace it safely.`
+          : `Refusing to replace existing asset "${fileName}" on published release ${TAG}. Set ALLOW_ASSET_REPLACE=true to override.`,
       );
     }
 
@@ -1398,6 +1447,49 @@ async function uploadAssetWithReplace(
       `/repos/${REPO_OWNER}/${REPO_NAME}/releases/assets/${existing.id}`,
     );
     await uploadAsset(release.upload_url, filePath);
+  }
+}
+
+function findAssetConflicts(existingAssets, files) {
+  const present = new Set(
+    existingAssets.map((asset) => asset?.name).filter(Boolean),
+  );
+  return Array.from(new Set(files.map((filePath) => path.basename(filePath))))
+    .filter((name) => present.has(name))
+    .sort();
+}
+
+async function uploadAllAssets(
+  release,
+  files,
+  {
+    allowReplace = ALLOW_ASSET_REPLACE,
+    listAssets = listReleaseAssets,
+    upload = uploadAssetWithReplace,
+    replaceTransactionally = replaceReleaseAssetsTransactionally,
+    log = console.log,
+  } = {},
+) {
+  const conflicts = findAssetConflicts(await listAssets(release.id), files);
+  if (conflicts.length > 0 && !release.draft && !allowReplace) {
+    throw new Error(
+      `Refusing to replace existing asset(s) on published release ${TAG}: ${conflicts.join(", ")}. Set ALLOW_ASSET_REPLACE=true to override.`,
+    );
+  }
+  const swapNames = new Set(release.draft ? [] : conflicts);
+  for (const filePath of files) {
+    if (swapNames.has(path.basename(filePath))) continue;
+    await upload(release, filePath, { allowPublishedReplace: allowReplace });
+    log(`  ^ ${path.basename(filePath)}`);
+  }
+  const swapFiles = files.filter((filePath) =>
+    swapNames.has(path.basename(filePath)),
+  );
+  if (swapFiles.length > 0) {
+    await replaceTransactionally(release, swapFiles);
+    for (const filePath of swapFiles) {
+      log(`  ^ ${path.basename(filePath)} (replaced)`);
+    }
   }
 }
 
@@ -1644,6 +1736,7 @@ async function loadAndVerifyPublishedBetaManifests(currentRelease) {
       signatureByBaseName: localSignatures,
       resolveUpdaterTargets,
     });
+    fs.mkdirSync(releaseDir, { recursive: true });
     return manifests.map((manifestPath) => {
       const destination = path.join(releaseDir, path.basename(manifestPath));
       fs.copyFileSync(manifestPath, destination);
@@ -1722,9 +1815,9 @@ async function main() {
     process.exit(1);
   }
   try {
-    execSync("gpg --version", { stdio: "pipe" });
-  } catch {
-    console.error("gpg not found. Install GnuPG and try again.");
+    resolveGpgExecutable();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
 
@@ -1756,10 +1849,7 @@ async function main() {
     checksumFiles,
     signatureFiles: ascFiles,
   });
-  for (const f of everything) {
-    await uploadAssetWithReplace(release, f);
-    console.log(`  ^ ${path.basename(f)}`);
-  }
+  await uploadAllAssets(release, everything);
   // Beta clients poll /releases/latest for latest-*-beta-*.json. Sync those
   // manifests onto the latest *stable* release during every beta sign upload,
   // including while this tag is still a draft. That is intentional: each
@@ -1801,6 +1891,7 @@ async function syncBetaManifestsAfterPublish() {
       `Release ${TAG} is still a draft. Publish it on GitHub before syncing beta manifests to /latest.`,
     );
   }
+  assertExpectedRelease(currentRelease, TAG, VERSION, "Beta manifest sync");
   if (!currentRelease.published_at) {
     throw new Error(`Release ${TAG} has no published timestamp.`);
   }

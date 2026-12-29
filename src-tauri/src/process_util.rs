@@ -287,8 +287,9 @@ fn assign_windows_job(pid: u32) -> std::io::Result<WindowsJob> {
     extern "system" {
         fn NtResumeProcess(process_handle: HANDLE) -> i32;
     }
-    let resumed = unsafe { NtResumeProcess(process) } >= 0;
-    let resume_error = (!resumed).then(std::io::Error::last_os_error);
+    let status = unsafe { NtResumeProcess(process) };
+    let resume_error = (status < 0)
+        .then(|| std::io::Error::other(format!("NtResumeProcess failed: {status:#010x}")));
     unsafe {
         CloseHandle(process);
     }

@@ -138,7 +138,17 @@ impl StagedOutput {
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        match install_no_replace(&self.dir, &recovered) {
+        let moved = install_no_replace(&self.dir, &recovered).or_else(|_| {
+            if matches!(
+                std::fs::symlink_metadata(&recovered),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            ) {
+                std::fs::rename(&self.dir, &recovered)
+            } else {
+                Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+            }
+        });
+        match moved {
             Ok(()) => {
                 set_hidden(&recovered, false);
                 recovered.join(self.file.file_name().unwrap_or_default())
@@ -277,9 +287,27 @@ pub(super) fn install_no_replace(staged: &Path, destination: &Path) -> std::io::
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn install_without_flag(staged: &Path, destination: &Path) -> std::io::Result<()> {
-    std::fs::hard_link(staged, destination)?;
-    let _ = std::fs::remove_file(staged);
-    Ok(())
+    match std::fs::hard_link(staged, destination) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(staged);
+            Ok(())
+        }
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EPERM | libc::ENOSYS | libc::EINVAL)
+            ) =>
+        {
+            match std::fs::symlink_metadata(destination) {
+                Ok(_) => Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
+                Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
+                    std::fs::rename(staged, destination)
+                }
+                Err(meta_err) => Err(meta_err),
+            }
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(windows)]

@@ -87,6 +87,18 @@ try {
   report.checks.push(
     "one approval installs twelve reviewed binaries, preserves notices and consumes the candidate",
   );
+  const updateSource = fs.readFileSync(
+    path.join(scratch, "scripts", "update-ffmpeg.cjs"),
+    "utf8",
+  );
+  assert.match(
+    updateSource,
+    /CONV2_ACK_UNVERIFIED_FFMPEG\s*:\s*["']1["']/,
+    "update-ffmpeg.cjs preview() must pass CONV2_ACK_UNVERIFIED_FFMPEG=1",
+  );
+  report.checks.push(
+    "update-ffmpeg.cjs preview() passes CONV2_ACK_UNVERIFIED_FFMPEG=1",
+  );
   report.ok = true;
 } finally {
   fs.rmSync(scratch, { recursive: true, force: true });

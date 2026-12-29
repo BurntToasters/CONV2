@@ -84,9 +84,10 @@ function runPowershell(scriptPath, extraArgs = [], { capture = false } = {}) {
 }
 
 // gpg-sign.js normalizes these installer names before upload; match its output.
-function releaseAssetName(name) {
+function releaseAssetName(name, targetArch) {
   if (/x64-setup\.exe$/i.test(name)) return "CONV2-Win-x64-Setup.exe";
   if (/arm64-setup\.exe$/i.test(name)) return "CONV2-Win-arm64-Setup.exe";
+  if (/^conv2\.exe$/i.test(name)) return `conv2-${targetArch}.exe`;
   return name;
 }
 
@@ -192,19 +193,22 @@ if (!skipWindowsCodeSigning) {
     ),
     ...verifiedPaths
       .filter((filePath) => path.extname(filePath).toLowerCase() === ".exe")
-      .map((filePath) => ({
-        target,
-        name: path.basename(filePath),
-        assetName: releaseAssetName(path.basename(filePath)),
-        sha256: sha256File(filePath),
-        ...(path.resolve(filePath).toLowerCase() ===
-        path.resolve(runtime).toLowerCase()
-          ? { unsignedSha256 }
-          : {}),
-        publisher,
-        subject,
-        verified: true,
-      })),
+      .map((filePath) => {
+        const isRuntime =
+          path.resolve(filePath).toLowerCase() ===
+          path.resolve(runtime).toLowerCase();
+        return {
+          target,
+          role: isRuntime ? "runtime" : "installer",
+          name: path.basename(filePath),
+          assetName: releaseAssetName(path.basename(filePath), arch),
+          sha256: sha256File(filePath),
+          ...(isRuntime ? { unsignedSha256 } : {}),
+          publisher,
+          subject,
+          verified: true,
+        };
+      }),
   ];
   mkdirSync(path.dirname(attestationPath), { recursive: true });
   writeFileSync(
@@ -224,4 +228,16 @@ if (!skipWindowsCodeSigning) {
   console.log(
     `[tauri-windows-build] Wrote Authenticode attestation to ${attestationPath}`,
   );
+  if (buildsInstaller) {
+    // Tauri signCommand signs sidecars in place; restore manifest-verified bytes.
+    execFileSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL("./prepare-sidecars.js", import.meta.url)),
+        "--target",
+        target,
+      ],
+      { cwd: root, stdio: "inherit", env: process.env },
+    );
+  }
 }

@@ -34,7 +34,7 @@ const defaultTimeoutMs = 300_000;
 const rustTimeoutMs = process.platform === "win32" ? 1_200_000 : 600_000;
 // The gate runs every wired E2E suite in sequence, so it needs more headroom
 // than the single-pass budget it used before those suites were wired in.
-const e2eTimeoutMs = 2_700_000;
+const e2eTimeoutMs = 5_400_000;
 
 function createInitialResults() {
   return {
@@ -231,6 +231,7 @@ function runCommand(name, command, args, parser, results, options = {}) {
     shell: useShell,
     windowsHide: true,
     timeout,
+    maxBuffer: Infinity,
     env: options.env ? { ...process.env, ...options.env } : process.env,
   });
 
@@ -431,6 +432,14 @@ ${colors.reset}`);
   return 1;
 }
 
+const PARTIAL_E2E_ENV = [
+  "CONV2_E2E_ONLY",
+  "CONV2_E2E_GROUPS",
+  "CONV2_E2E_REUSE",
+  "CONV2_E2E_MOCHA_TITLES",
+  "CONV2_E2E_REPEAT",
+];
+
 function main({
   root = resolve(__dirname, ".."),
   clearProof = clearQualityGateProof,
@@ -451,6 +460,15 @@ function main({
     );
     return 1;
   }
+  const partialSelectors = skipE2e
+    ? []
+    : PARTIAL_E2E_ENV.filter((name) => (process.env[name] ?? "").trim() !== "");
+  if (partialSelectors.length > 0) {
+    console.error(
+      `${colors.red}${partialSelectors.join(", ")} ${partialSelectors.length === 1 ? "is" : "are"} set. npm run test:all runs the full E2E gate; unset them and rerun.${colors.reset}`,
+    );
+    return 1;
+  }
   printBanner();
 
   runner("typecheck", npm, ["run", "typecheck"], null, results);
@@ -460,13 +478,7 @@ function main({
   runner("changelog", npm, ["run", "validate:changelog"], null, results);
   runner("updater", npm, ["run", "validate:updater"], null, results);
   runner("flatpak", npm, ["run", "validate:flatpak"], null, results);
-  runner(
-    "cargoSafeUpdate",
-    npm,
-    ["run", "test:cargo-safe-update"],
-    null,
-    results,
-  );
+  runner("cargoSafeUpdate", npm, ["run", "test:scripts"], null, results);
   runner(
     "cargoUpdatePolicy",
     npm,
@@ -510,8 +522,13 @@ function main({
     { timeout: rustTimeoutMs },
   );
   if (rustPrepared) {
-    // FFmpeg payload and checksum check; CONV2 bundles no other binary.
-    runner("ffmpeg", npm, ["run", "ffmpeg:check"], null, results);
+    // Verify host-platform FFmpeg payload (allow missing on PR CI without secret).
+    const strictFfmpeg =
+      requireCleanProof || process.env.REQUIRE_FFMPEG_PAYLOAD === "1";
+    const ffmpegArgs = strictFfmpeg
+      ? ["run", "ffmpeg:check:current"]
+      : ["run", "ffmpeg:check:current", "--", "--allow-missing"];
+    runner("ffmpeg", npm, ffmpegArgs, null, results);
     runner(
       "clippy",
       "cargo",

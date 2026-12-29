@@ -66,12 +66,13 @@ function verifyFlatpakBundle(file) {
     const checkout = path.join(work, "notices");
     execFileSync("ostree", ["init", "--repo=" + repo, "--mode=archive-z2"]);
     execFileSync("flatpak", ["build-import-bundle", repo, path.resolve(file)]);
+    const flatpakArch = process.arch === "arm64" ? "aarch64" : "x86_64";
     execFileSync("ostree", [
       "checkout",
       "--repo=" + repo,
       "--user-mode",
       "--subpath=/files/share/conv2/notices",
-      "app/run.rosie.conv2/x86_64/master",
+      `app/run.rosie.conv2/${flatpakArch}/master`,
       checkout,
     ]);
     return verifyRendererNotices(checkout);

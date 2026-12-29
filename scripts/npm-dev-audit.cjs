@@ -6,20 +6,98 @@ const path = require("node:path");
 const { npmInvocation } = require("./npm-cli.cjs");
 const { spawnSync } = require("node:child_process");
 
-const REVIEW_EXPIRES = "2026-12-01";
+const REVIEW_EXPIRES = "2027-03-01";
+// Only advisories that npm still reports, on the same package, with every
+// affected node dev-only in the lock, are reviewed.
 const REVIEWED_ADVISORIES = new Map([
   ["GHSA-GGR8-5VV4-36MX", "deepmerge-ts"],
   ["GHSA-JMR9-QJV8-65GV", "extract-zip"],
   ["GHSA-7PQW-9J4J-H8Q3", "extract-zip"],
   ["GHSA-5C6J-R48X-RMVQ", "serialize-javascript"],
   ["GHSA-QJ8W-GFJ5-8C6V", "serialize-javascript"],
+  ["GHSA-M5MM-P8H7-M29V", "serialize-javascript"],
+  ["GHSA-G3HV-75WG-M249", "minimatch"],
+  ["GHSA-C859-JR93-M5J4", "minimatch"],
+  ["GHSA-3G3M-2FJR-6PW4", "glob"],
+  ["GHSA-QXR8-Q827-836C", "glob"],
+  ["GHSA-C6WH-W8C3-CV3G", "glob"],
+  ["GHSA-4X64-245J-54H4", "css-what"],
+  ["GHSA-2XP8-P559-R942", "css-what"],
+  ["GHSA-9J36-46C5-8QFF", "css-what"],
+  ["GHSA-67QX-9G9R-35QR", "domutils"],
+  ["GHSA-42H4-GPJH-8XHF", "domutils"],
+  ["GHSA-QX47-VPJG-465W", "domutils"],
+  ["GHSA-F3VC-4W2G-4762", "domutils"],
+  ["GHSA-5PWF-QWQ7-CWXJ", "domutils"],
+  ["GHSA-PVQX-4GHW-X6GP", "domutils"],
+  ["GHSA-WP8C-JM64-5G84", "parse5"],
   // GHSA-C475-QRG2-PJ4R previously affected basic-ftp. The current dependency graph omits it.
   ["GHSA-VFJ7-8CJW-P6XM", "braces"],
 ]);
 const REVIEWED_ADVISORY_RATIONALES = new Map([
   [
+    "GHSA-M5MM-P8H7-M29V",
+    "serialize-javascript <7.1.3 can leave </script unescaped in serialized functions. Affected node is dev-only (@wdio/mocha-framework > mocha).",
+  ],
+  [
+    "GHSA-G3HV-75WG-M249",
+    "minimatch denial of service on crafted glob patterns. Affected nodes are dev-only (wdio, eslint, license tooling) with fixed repo patterns.",
+  ],
+  [
+    "GHSA-C859-JR93-M5J4",
+    "minimatch.escape() mismatch. Affected nodes are dev-only; untrusted text is never passed to minimatch.escape().",
+  ],
+  [
+    "GHSA-3G3M-2FJR-6PW4",
+    "glob AbortSignal walk issue. Dev-only test/npm tooling walking only this workspace.",
+  ],
+  [
+    "GHSA-QXR8-Q827-836C",
+    "glob ignore brace expansion limit. Dev-only with fixed config patterns.",
+  ],
+  [
+    "GHSA-4X64-245J-54H4",
+    "css-what <8.1.0 selector delimiter handling. Dev-only (webdriverio > cheerio) reading only this app's DOM.",
+  ],
+  [
+    "GHSA-2XP8-P559-R942",
+    "css-what stack overflow on deeply nested selectors. Dev-only cheerio path.",
+  ],
+  [
+    "GHSA-9J36-46C5-8QFF",
+    "css-what stack exhaustion on nested selector AST serialization. Dev-only cheerio path.",
+  ],
+  [
+    "GHSA-67QX-9G9R-35QR",
+    "domutils getFeed() nested media multiplication. Dev-only cheerio path; no feeds parsed.",
+  ],
+  [
+    "GHSA-42H4-GPJH-8XHF",
+    "domutils removeSubsets() quadratic time. Dev-only cheerio path on app DOM.",
+  ],
+  [
+    "GHSA-QX47-VPJG-465W",
+    "domutils find()/findAll() quadratic time. Dev-only cheerio path on app DOM.",
+  ],
+  [
+    "GHSA-F3VC-4W2G-4762",
+    "domutils text extraction stack overflow. Dev-only cheerio path on app DOM.",
+  ],
+  [
+    "GHSA-5PWF-QWQ7-CWXJ",
+    "domutils findOne()/existsOne()/getElementById() stack overflow. Dev-only cheerio path on app DOM.",
+  ],
+  [
+    "GHSA-PVQX-4GHW-X6GP",
+    "domutils position comparison quadratic time. Dev-only cheerio path on app DOM.",
+  ],
+  [
+    "GHSA-WP8C-JM64-5G84",
+    "parse5 7.x surrogate handling. Dev-only cheerio path on app DOM; jsdom uses fixed 8.1.1.",
+  ],
+  [
     "GHSA-VFJ7-8CJW-P6XM",
-    "The advisory affects braces <=3.0.3; npm reports no patched release. The affected node is node_modules/braces, reachable only through @wdio/mocha-framework > mocha > chokidar in this development-only toolchain. Exploitation requires a deeply nested brace pattern; this repository's suite uses fixed, reviewed spec paths and never derives globs from downloaded content or user input. Re-review by 2026-12-01 or sooner when a patched compatible release appears.",
+    "The advisory affects braces <=3.0.3; npm reports no patched release. The affected node is node_modules/braces, reachable only through @wdio/mocha-framework > mocha > chokidar in this development-only toolchain. Exploitation requires a deeply nested brace pattern; this repository's suite uses fixed, reviewed spec paths and never derives globs from downloaded content or user input. Re-review by 2027-03-01 or sooner when a patched compatible release appears.",
   ],
 ]);
 
@@ -100,12 +178,15 @@ function evaluateAudit(report, lock, now = new Date()) {
       const actualPackage = String(
         item.advisory?.name || item.packageName || "",
       );
-      if (!expectedPackage) {
-        unreviewed.set(item.id, actualPackage || name);
-        continue;
-      }
-      if (actualPackage !== expectedPackage) {
-        unreviewed.set(item.id, actualPackage || "unknown package");
+      if (!expectedPackage || actualPackage !== expectedPackage) {
+        const packageName = actualPackage || name;
+        const firstSighting = !unreviewed.has(item.id);
+        unreviewed.set(item.id, packageName);
+        if (provenDevOnly && firstSighting) {
+          errors.push(
+            `${name}: unreviewed advisory ${item.id} (${packageName}) has no entry in REVIEWED_ADVISORIES; review it or fix the dependency chain`,
+          );
+        }
         continue;
       }
       reviewed.set(item.id, expectedPackage);

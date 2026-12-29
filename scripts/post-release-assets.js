@@ -14,6 +14,7 @@ const BUILD_ONLY_DIRECTORIES = [
   "appimage",
   "deb",
   "dmg",
+  "legacy-v1-feed",
   "macos",
   "msi",
   "nsis",

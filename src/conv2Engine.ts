@@ -657,7 +657,7 @@ const renderGpuCapabilityMatrix = (
   vendorHeader.textContent = 'Vendor';
   headerRow.appendChild(vendorHeader);
 
-  const [singleCodec] = codecsToRender;
+  const singleCodec = codecsToRender.length === 1 ? codecsToRender[0] : undefined;
   if (singleCodec) {
     const statusHeader = document.createElement('th');
     statusHeader.textContent = `${getCodecLabel(singleCodec)} Status`;
@@ -756,12 +756,14 @@ const updateManualVendorDropdown = (
   currentCodec: GPUCodec | null
 ): void => {
   const select = elements.gpuManualVendorSelect;
-  const previousValue = select.value as GPUVendor;
+  const preferredVendor = settings.gpuManualVendor;
   select.innerHTML = '';
 
   const availableVendors = getAvailableVendors(payload);
   const vendorsToShow = (settings.showAllGpuVendors ? GPU_VENDORS : availableVendors).filter(
-    (vendor) => vendor !== 'qualcomm' || isQualcommHost()
+    (vendor) =>
+      (vendor !== 'apple' || currentPlatform === 'darwin') &&
+      (vendor !== 'qualcomm' || isQualcommHost())
   );
 
   vendorsToShow.forEach((vendor) => {
@@ -786,25 +788,17 @@ const updateManualVendorDropdown = (
   });
 
   if (
-    vendorsToShow.includes(previousValue) &&
-    !select.querySelector<HTMLOptionElement>(`option[value="${previousValue}"]`)?.disabled
+    vendorsToShow.includes(preferredVendor) &&
+    !select.querySelector<HTMLOptionElement>(`option[value="${preferredVendor}"]`)?.disabled
   ) {
-    select.value = previousValue;
+    select.value = preferredVendor;
   } else {
-    // Fall back to the first enabled option
+    // Fall back visually only; passive preset switching never mutates saved gpuManualVendor.
     const firstEnabled =
       vendorsToShow.find(
         (v) => !select.querySelector<HTMLOptionElement>(`option[value="${v}"]`)?.disabled
       ) ?? 'cpu';
     select.value = firstEnabled;
-    if (firstEnabled !== settings.gpuManualVendor) {
-      settings.gpuManualVendor = firstEnabled;
-      settings.gpu = firstEnabled;
-      const handle = queueSettingsSave({ gpuManualVendor: firstEnabled });
-      void handle.done.catch((err: unknown) => {
-        showStatus('error', `Failed to save GPU vendor: ${getErrorMessage(err)}`);
-      });
-    }
   }
 };
 
@@ -1174,7 +1168,11 @@ const showModal = (options: ModalOptions): void => {
 };
 
 const openCreditsModal = async (): Promise<void> => {
-  if (isSetupWizardBlockingUi()) {
+  if (
+    isSetupWizardBlockingUi() ||
+    elements.dynamicModal.classList.contains('visible') ||
+    elements.errorDetailsModal.classList.contains('visible')
+  ) {
     return;
   }
   if (elements.settingsModal.classList.contains('visible')) {
@@ -1244,7 +1242,12 @@ const syncConversionMenuState = (): void => {
 const hasBlockingModalForShortcuts = (): boolean => Boolean(getTopVisibleModal());
 
 const openLogsModal = (): void => {
-  if (isSetupWizardBlockingUi()) {
+  if (
+    isSetupWizardBlockingUi() ||
+    elements.settingsModal.classList.contains('visible') ||
+    elements.dynamicModal.classList.contains('visible') ||
+    elements.errorDetailsModal.classList.contains('visible')
+  ) {
     return;
   }
   if (!settings.showDebugOutput) {
@@ -1414,7 +1417,11 @@ const setupWindowChrome = (): void => {
   // Frameless windows drag through Tauri rather than -webkit-app-region,
   // which WKWebView ignores.
   elements.titlebar.addEventListener('mousedown', (event) => {
-    if (event.button !== 0 || document.documentElement.dataset.platform === 'linux') {
+    if (
+      event.button !== 0 ||
+      event.detail > 1 ||
+      document.documentElement.dataset.platform === 'linux'
+    ) {
       return;
     }
     const target = event.target as HTMLElement | null;
@@ -1441,6 +1448,7 @@ const TIER_LABEL_TO_KEY: Record<string, string> = {
   quality: 'quality',
   balanced: 'balanced',
   'best compression': 'bestCompression',
+  'compress & preserve quality': 'compression',
   'small file': 'compression',
   compression: 'compression',
   fast: 'fast',
@@ -1872,7 +1880,7 @@ const setupKeyboardShortcuts = () => {
       }
     }
 
-    if ((e.ctrlKey || e.metaKey) && e.key === 'o') {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
       e.preventDefault();
       if (getTopVisibleModal()) {
         return;
@@ -1893,6 +1901,9 @@ const setupKeyboardShortcuts = () => {
       const isModalOpen = hasBlockingModalForShortcuts();
       if (!isModalOpen) {
         e.preventDefault();
+        if (!settings.uiPanels.presetExpanded) {
+          void persistUiPanelState('presetExpanded', true);
+        }
         elements.presetSearch.focus();
         elements.presetSearch.select();
       }
@@ -2844,7 +2855,9 @@ const setupEventListeners = () => {
       }
     },
     setUpdateChannel: async (channel) => {
-      await enqueueSettingsTask(['updateChannel'], () => api.setUpdateChannel(channel)).done;
+      await enqueueSettingsTask(['updateChannel'], () => api.setUpdateChannel(channel), {
+        updateChannel: channel,
+      }).done;
     },
     onClosed: syncSettingsControls,
     reportError: (message) => {

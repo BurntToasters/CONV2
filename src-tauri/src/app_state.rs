@@ -3,14 +3,17 @@
 
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
-static PROFILE_LOCK: OnceLock<std::fs::File> = OnceLock::new();
+static PROFILE_LOCK: Mutex<Option<std::fs::File>> = Mutex::new(None);
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub const MAIN_WINDOW: &str = "main";
+const PROFILE_LOCK_WAIT: Duration = Duration::from_secs(3);
+const PROFILE_LOCK_POLL: Duration = Duration::from_millis(50);
 
 pub fn init(app: &AppHandle) -> Result<(), String> {
     let data = app
@@ -32,12 +35,33 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         .truncate(false)
         .open(data.join("profile.lock"))
         .map_err(|error| format!("Could not open profile lock: {error}"))?;
-    lock.try_lock()
-        .map_err(|error| format!("Could not acquire exclusive CONV2 profile access: {error}"))?;
-    let _ = PROFILE_LOCK.set(lock);
+    let deadline = Instant::now() + PROFILE_LOCK_WAIT;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(PROFILE_LOCK_POLL);
+            }
+            Err(error) => {
+                return Err(format!(
+                    "Could not acquire exclusive CONV2 profile access: {error}"
+                ));
+            }
+        }
+    }
+    if let Ok(mut slot) = PROFILE_LOCK.lock() {
+        *slot = Some(lock);
+    }
     let _ = DATA_DIR.set(data);
     let _ = APP.set(app.clone());
     Ok(())
+}
+
+/// Release the exclusive profile lock before spawning a replacement instance.
+pub fn release_profile_lock() {
+    if let Ok(mut slot) = PROFILE_LOCK.lock() {
+        drop(slot.take());
+    }
 }
 
 pub fn app() -> Option<&'static AppHandle> {

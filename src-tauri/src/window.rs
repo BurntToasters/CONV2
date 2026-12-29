@@ -305,6 +305,7 @@ pub fn show_main_window(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     MAIN_READY.store(false, Ordering::SeqCst);
+    crate::app_menu::reset_menu_readiness();
     let window = build_main(app)?;
     let generation = CLOSE_GENERATION.load(Ordering::SeqCst);
     let handle = app.clone();
@@ -512,6 +513,7 @@ pub async fn notify_settings_flushed(
 pub fn on_main_destroyed(app: &AppHandle) {
     crate::logging::info("Main window closed.");
     MAIN_READY.store(false, Ordering::SeqCst);
+    crate::app_menu::reset_menu_readiness();
     {
         let _state = lock_close_state();
         CLOSE_IN_PROGRESS.store(false, Ordering::SeqCst);
@@ -588,10 +590,77 @@ pub async fn restart_app(app: AppHandle) -> Result<(), String> {
 }
 
 pub fn restart(app: &AppHandle) -> Result<(), String> {
-    APP_QUITTING.store(true, Ordering::SeqCst);
+    if APP_QUITTING.swap(true, Ordering::SeqCst) {
+        return Err("CONV2 is already restarting or quitting.".into());
+    }
     if let Err(error) = shutdown() {
         APP_QUITTING.store(false, Ordering::SeqCst);
         return Err(error);
     }
+    crate::app_state::release_profile_lock();
     app.restart()
+}
+
+/// Packaged macOS update restart: wait for this PID to exit, then reopen
+/// through LaunchServices without `-n` to preserve the Dock tile.
+#[cfg(target_os = "macos")]
+pub fn restart_after_update(app: &AppHandle) -> Result<(), String> {
+    if APP_QUITTING.swap(true, Ordering::SeqCst) {
+        return Err("CONV2 is already restarting or quitting.".into());
+    }
+    if let Err(error) = shutdown() {
+        APP_QUITTING.store(false, Ordering::SeqCst);
+        return Err(error);
+    }
+    let env = app.env();
+    let binary = tauri::process::current_binary(&env).map_err(|error| {
+        APP_QUITTING.store(false, Ordering::SeqCst);
+        format!("Could not resolve the running application binary for restart: {error}")
+    })?;
+    let Some(bundle) = macos_bundle_root(&binary) else {
+        crate::app_state::release_profile_lock();
+        app.restart();
+    };
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let spawned = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(include_str!("macos-update-relaunch.sh"))
+        .arg("conv2-update-relaunch")
+        .arg(std::process::id().to_string())
+        .arg(bundle)
+        .args(env.args_os.iter().skip(1))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+    if let Err(error) = spawned {
+        APP_QUITTING.store(false, Ordering::SeqCst);
+        return Err(format!(
+            "Could not start the macOS update relaunch helper for {}: {error}",
+            bundle.display()
+        ));
+    }
+    crate::app_state::release_profile_lock();
+    app.exit(0);
+    loop {
+        std::thread::sleep(std::time::Duration::MAX);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_bundle_root(binary: &std::path::Path) -> Option<&std::path::Path> {
+    if !binary.is_absolute() {
+        return None;
+    }
+    let macos = binary.parent()?;
+    let bundle = macos.parent()?.parent()?;
+    if !macos.ends_with("Contents/MacOS") {
+        return None;
+    }
+    bundle
+        .extension()?
+        .eq_ignore_ascii_case(std::ffi::OsStr::new("app"))
+        .then_some(bundle)
 }

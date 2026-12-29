@@ -23,9 +23,30 @@ export const ACCEPTED_VIDEO_EXTENSIONS = new Set([
   'gif',
 ]);
 
+export const ACCEPTED_AUDIO_EXTENSIONS = new Set([
+  'mp3',
+  'wav',
+  'flac',
+  'aac',
+  'm4a',
+  'ogg',
+  'oga',
+  'opus',
+  'wma',
+  'aiff',
+  'aif',
+  'alac',
+  'ac3',
+  'eac3',
+  'dts',
+  'amr',
+  'ape',
+  'wv',
+]);
+
 export const hasAcceptedVideoExtension = (filePath: string): boolean => {
   const ext = filePath.split('.').pop()?.toLowerCase() ?? '';
-  return ACCEPTED_VIDEO_EXTENSIONS.has(ext);
+  return ACCEPTED_VIDEO_EXTENSIONS.has(ext) || ACCEPTED_AUDIO_EXTENSIONS.has(ext);
 };
 
 export const formatFileSize = (bytes: number): string => {

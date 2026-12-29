@@ -328,7 +328,7 @@ function download(url, destPath) {
   });
 }
 
-/** Find the 7z executable: prefer 7zz (standalone), fall back to 7z. */
+/** Find the 7z executable: prefer 7zz, then 7z, then default Windows install paths. */
 function find7z() {
   for (const bin of ["7zz", "7z"]) {
     try {
@@ -336,6 +336,18 @@ function find7z() {
       return bin;
     } catch {
       // not found or errored; try next
+    }
+  }
+  if (process.platform === "win32") {
+    const candidates = [
+      process.env.ProgramFiles &&
+        path.join(process.env.ProgramFiles, "7-Zip", "7z.exe"),
+      process.env["ProgramFiles(x86)"] &&
+        path.join(process.env["ProgramFiles(x86)"], "7-Zip", "7z.exe"),
+      "C:\\Program Files\\7-Zip\\7z.exe",
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
     }
   }
   return null;

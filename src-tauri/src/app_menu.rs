@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::AppHandle;
 
-static PENDING_MENU_ACTIONS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+static PENDING_MENU_ACTIONS: Mutex<(bool, Vec<Value>)> = Mutex::new((false, Vec::new()));
 static UPDATE_READY: AtomicBool = AtomicBool::new(false);
 static UPDATE_BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -84,18 +84,27 @@ pub fn deliver(app: &AppHandle, action: &str, payload: Option<Value>) {
     let mut pending = PENDING_MENU_ACTIONS
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    if !crate::constants::MAIN_READY.load(Ordering::SeqCst) {
-        pending.push(body);
+    if !pending.0 {
+        pending.1.push(body);
         return;
     }
     drop(pending);
     crate::app_state::emit("app-menu-action", body);
 }
 
+pub fn reset_menu_readiness() {
+    if let Ok(mut pending) = PENDING_MENU_ACTIONS.lock() {
+        pending.0 = false;
+    }
+}
+
 pub fn flush_pending_menu_actions(_app: &AppHandle) {
     let pending = PENDING_MENU_ACTIONS
         .lock()
-        .map(|mut actions| std::mem::take(&mut *actions))
+        .map(|mut state| {
+            state.0 = true;
+            std::mem::take(&mut state.1)
+        })
         .unwrap_or_default();
     for body in pending {
         crate::app_state::emit("app-menu-action", body);

@@ -78,40 +78,31 @@ fn strip_build_metadata(version: &str) -> &str {
     }
 }
 
-/// The first `-(beta|alpha|rc)(.N)?` marker (v1 PRERELEASE_PATTERN): its
-/// position, tag, and number.
-fn prerelease_marker(version: &str) -> Option<(usize, &'static str, u64)> {
+/// The first `-<prerelease>` marker (e.g. `-beta.1`, `-alpha.2`, `-rc.1`,
+/// `-dev.1`): its position, tag, and numeric suffix.
+fn prerelease_marker(version: &str) -> Option<(usize, String, u64)> {
     let stripped = strip_build_metadata(version);
     let lower = stripped.to_ascii_lowercase();
-    for (index, byte) in lower.bytes().enumerate() {
-        if byte != b'-' {
-            continue;
-        }
-        let rest = &lower[index + 1..];
-        let tag = if rest.starts_with("beta") {
-            "beta"
-        } else if rest.starts_with("alpha") {
-            "alpha"
-        } else if rest.starts_with("rc") {
-            "rc"
-        } else {
-            continue;
-        };
-        let after = &rest[tag.len()..];
-        let number = after.strip_prefix('.').map_or(0, |digits| {
-            let end = digits
-                .bytes()
-                .position(|byte| !byte.is_ascii_digit())
-                .unwrap_or(digits.len());
-            if end == 0 {
-                0
-            } else {
-                digits[..end].parse().unwrap_or(0)
-            }
-        });
-        return Some((index, tag, number));
+    let dash = lower.find('-')?;
+    let rest = &lower[dash + 1..];
+    if rest.is_empty() {
+        return None;
     }
-    None
+    let tag_end = rest.find('.').unwrap_or(rest.len());
+    let tag = rest[..tag_end].to_string();
+    let after = &rest[tag_end..];
+    let number = after.strip_prefix('.').map_or(0, |digits| {
+        let end = digits
+            .bytes()
+            .position(|byte| !byte.is_ascii_digit())
+            .unwrap_or(digits.len());
+        if end == 0 {
+            0
+        } else {
+            digits[..end].parse().unwrap_or(0)
+        }
+    });
+    Some((dash, tag, number))
 }
 
 /// v1 getBaseVersion: the numeric parts before the prerelease marker.
@@ -163,10 +154,17 @@ fn compare_versions(left: &str, right: &str) -> i32 {
         (None, Some(_)) => 1,
         (Some(_), None) => -1,
         (Some((_, left_tag, left_number)), Some((_, right_tag, right_number))) => {
-            let left_order = prerelease_order(left_tag);
-            let right_order = prerelease_order(right_tag);
+            let left_order = prerelease_order(&left_tag);
+            let right_order = prerelease_order(&right_tag);
             if left_order != right_order {
                 return if left_order > right_order { 1 } else { -1 };
+            }
+            if left_tag != right_tag {
+                match left_tag.cmp(&right_tag) {
+                    std::cmp::Ordering::Greater => return 1,
+                    std::cmp::Ordering::Less => return -1,
+                    std::cmp::Ordering::Equal => {}
+                }
             }
             if left_number != right_number {
                 return if left_number > right_number { 1 } else { -1 };
@@ -264,6 +262,7 @@ enum FeedOutcome {
         update: Box<Update>,
     },
     NoneNewer,
+    MissingFeed(String),
     Failed(String),
     /// The settings channel moved without set_update_channel.
     ChannelMoved,
@@ -604,6 +603,27 @@ impl State {
                     self.send_downloaded(&version);
                 } else {
                     self.send(UpdatePhase::NotAvailable, manual, LATEST_MESSAGE);
+                }
+                (FeedDecision::Done, self.end_check())
+            }
+            FeedOutcome::MissingFeed(message) => {
+                if allow_fallback {
+                    if let Some(active) = self.check.as_mut() {
+                        active.fallback_used = true;
+                    }
+                    if self.downloaded.is_none() {
+                        self.send(UpdatePhase::Checking, manual, CHECKING_MESSAGE);
+                    }
+                    return (FeedDecision::FallbackStable, false);
+                }
+                if let Some(version) = self.downloaded.clone() {
+                    self.send_downloaded(&version);
+                } else {
+                    self.send(
+                        UpdatePhase::Error,
+                        manual,
+                        format!("Update error: {message}"),
+                    );
                 }
                 (FeedDecision::Done, self.end_check())
             }
@@ -1467,20 +1487,36 @@ fn build_updater(app: &AppHandle, target: Option<String>) -> Result<Updater, Str
     builder.build().map_err(|error| error.to_string())
 }
 
-/// One feed request. One in-place retry for an explicit target, as ROSI did.
+enum CheckError {
+    MissingFeed(String),
+    Other(String),
+}
+
+fn classify_check_error(error: tauri_plugin_updater::Error) -> CheckError {
+    match error {
+        tauri_plugin_updater::Error::ReleaseNotFound
+        | tauri_plugin_updater::Error::TargetNotFound(_)
+        | tauri_plugin_updater::Error::TargetsNotFound(_) => {
+            CheckError::MissingFeed(error.to_string())
+        }
+        other => CheckError::Other(other.to_string()),
+    }
+}
+
+/// One feed request with one in-place retry for an explicit target.
 async fn check_target(
     app: &AppHandle,
     target: Option<String>,
     retry_on_error: bool,
-) -> Result<Option<Update>, String> {
-    let updater = build_updater(app, target.clone())?;
+) -> Result<Option<Update>, CheckError> {
+    let updater = build_updater(app, target.clone()).map_err(CheckError::Other)?;
     let update = match updater.check().await {
         Ok(update) => update,
         Err(error) => {
             if !retry_on_error || target.is_none() {
-                return Err(error.to_string());
+                return Err(classify_check_error(error));
             }
-            updater.check().await.map_err(|error| error.to_string())?
+            updater.check().await.map_err(classify_check_error)?
         }
     };
     Ok(update)
@@ -1495,7 +1531,7 @@ fn legacy_target(compact: &str) -> Option<String> {
 
 /// Compact `-app-zst` targets fall back, once, to the universal feed when the
 /// release has no per-arch archive.
-async fn check_feed(app: &AppHandle, target: Option<String>) -> Result<Option<Update>, String> {
+async fn check_feed(app: &AppHandle, target: Option<String>) -> Result<Option<Update>, CheckError> {
     let Some(compact) = target
         .as_deref()
         .filter(|target| target.ends_with(COMPACT_TARGET_SUFFIX))
@@ -1506,8 +1542,11 @@ async fn check_feed(app: &AppHandle, target: Option<String>) -> Result<Option<Up
     match check_target(app, Some(compact.clone()), false).await {
         Ok(update) => Ok(update),
         Err(error) => {
+            let detail = match &error {
+                CheckError::MissingFeed(msg) | CheckError::Other(msg) => msg.as_str(),
+            };
             crate::logging::warn(&format!(
-                "updater: {compact} check failed, falling back to the {} target: {error}",
+                "updater: {compact} check failed, falling back to the {} target: {detail}",
                 legacy_target(&compact).as_deref().unwrap_or("default")
             ));
             check_target(app, legacy_target(&compact), true).await
@@ -1556,7 +1595,8 @@ fn run_check(mode: CheckMode) {
                 update: Box::new(update),
             },
             Ok(None) => FeedOutcome::NoneNewer,
-            Err(message) => FeedOutcome::Failed(message),
+            Err(CheckError::MissingFeed(message)) => FeedOutcome::MissingFeed(message),
+            Err(CheckError::Other(message)) => FeedOutcome::Failed(message),
         };
         match request(|reply| Command::ReportFeed {
             generation,
@@ -1700,7 +1740,14 @@ fn restart_app(app: &AppHandle) -> Result<(), String> {
         crate::window::shutdown()?;
         return e2e_restart_probe();
     }
-    crate::window::restart(app)
+    #[cfg(target_os = "macos")]
+    {
+        crate::window::restart_after_update(app)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        crate::window::restart(app)
+    }
 }
 
 /// v1 fired the silent check 3 s after ready-to-show, gated on packaged,
