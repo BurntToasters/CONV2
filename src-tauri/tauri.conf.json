@@ -138,7 +138,7 @@
         "https://github.com/BurntToasters/CONV2/releases/latest/download/latest-{{target}}-{{arch}}.json",
         "https://github.com/BurntToasters/CONV2/releases/latest/download/latest-{{target}}.json"
       ],
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDRDNUE1OEQwMENDNTQ0RjYKUldUMlJNVU0wRmhhVE93RWNmOFRZSkFmZCsvb0l1Nm5EWXZBZnEvVzA2UXEybnZnREZvRDVxZEgK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg2M0VDQzI1OTJDMUYzNTkKUldSWjg4R1NKY3craGhBckdhTmt4V2p6VHVIbDYzaWhvemcxQmhsSFd2MCtLYmFEZGRaV3U4V1AK",
       "requireSignedVersion": true
     }
   }
