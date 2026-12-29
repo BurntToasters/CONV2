@@ -660,18 +660,23 @@ describe("CONV2 main window", () => {
     });
   });
 
-  it("sweeps only unlocked empty stages before a batch", async () => {
+  it("sweeps unlocked abandoned stages before a batch", async () => {
     const out = freshOutput("stage-sweep");
     const stale = ".conv2-stage-v2-disposable";
+    const crashed = ".conv2-stage-v2-crashed";
+    const kept = ".conv2-stage-v2-kept";
     const legacy = ".conv2-stage-2000000000-0";
     const live = `.conv2-stage-${process.pid}-0`;
     const nested = ".conv2-stage-v2-recovery";
-    for (const name of [stale, legacy, live, nested])
+    for (const name of [stale, crashed, kept, legacy, live, nested])
       fs.mkdirSync(path.join(out, name));
-    for (const name of [stale, nested])
+    for (const name of [stale, crashed, nested])
       fs.writeFileSync(path.join(out, name, "lease"), "CONV2 stage v2\n");
+    fs.writeFileSync(path.join(out, kept, "lease"), "");
     for (const name of [legacy, live, nested])
       fs.writeFileSync(path.join(out, name, "x"), "preserve these bytes");
+    for (const name of [crashed, kept])
+      fs.writeFileSync(path.join(out, name, "output.mp4"), "partial bytes");
 
     const { final } = await runQueue({
       inputs: ["source.mp4", "video-only.mp4"],
@@ -683,13 +688,21 @@ describe("CONV2 main window", () => {
       ["done", "done"],
     );
     assert.ok(!fs.existsSync(path.join(out, stale)), "the dead pid's stage");
+    assert.ok(
+      !fs.existsSync(path.join(out, crashed)),
+      "an unlocked stage holding only output files",
+    );
+    assert.ok(
+      fs.existsSync(path.join(out, kept, "output.mp4")),
+      "a stage whose lease does not match",
+    );
     assert.ok(fs.existsSync(path.join(out, live, "x")), "a live pid's stage");
     assert.ok(fs.existsSync(path.join(out, nested, "x")), "recoverable output");
     const names = listOutputs(out);
     assert.deepEqual(
       names.filter((name) => name.startsWith(".conv2-stage-")).sort(),
-      [legacy, live, nested].sort(),
-      "only the seeded live and nested stage folders remain; the app's own are gone",
+      [kept, legacy, live, nested].sort(),
+      "only the seeded invalid, live and nested stage folders remain; the app's own are gone",
     );
     assert.deepEqual(
       names.filter((name) => !name.startsWith(".conv2-stage-")),
@@ -703,10 +716,14 @@ describe("CONV2 main window", () => {
         item.outputPath,
       );
     }
+    fs.rmSync(path.join(out, kept), { recursive: true, force: true });
     fs.rmSync(path.join(out, live), { recursive: true, force: true });
     fs.rmSync(path.join(out, nested), { recursive: true, force: true });
     fs.rmSync(path.join(out, legacy), { recursive: true, force: true });
-    record("stale-stage-sweep", { swept: stale, kept: [legacy, live, nested] });
+    record("stale-stage-sweep", {
+      swept: [stale, crashed],
+      kept: [kept, legacy, live, nested],
+    });
   });
 
   it("applies the advanced-format tier each preset names", async function () {
@@ -1058,6 +1075,38 @@ describe("CONV2 main window", () => {
         });
       }
     }
+    const flacOut = freshOutput("source-formats-audio-flac-many-channels");
+    const { final: flacFinal } = await runQueue(
+      {
+        inputs: ["many-channels.mkv"],
+        presetId: "audio-flac",
+        outputDirectory: flacOut,
+      },
+      { timeout: 300_000 },
+    );
+    const sourceAudio = probe(FILES["many-channels.mkv"]).streams.filter(
+      (stream) => stream.codec_type === "audio",
+    );
+    assert.equal(sourceAudio.length, 1, "many-channels source audio streams");
+    assert.equal(sourceAudio[0].channels, 16, "many-channels source channels");
+    const flacItem = flacFinal.items[0];
+    assert.equal(
+      flacItem.status,
+      "done",
+      `audio-flac many-channels.mkv: ${flacItem.error ?? ""}`,
+    );
+    const flacAudio = probe(flacItem.outputPath).streams.filter(
+      (stream) => stream.codec_type === "audio",
+    );
+    assert.equal(flacAudio.length, 1, "audio-flac output audio streams");
+    assert.equal(flacAudio[0].codec_name, "flac", "audio-flac output codec");
+    assert.equal(flacAudio[0].channels, 8, "audio-flac output channels");
+    rows.push({
+      preset: "audio-flac",
+      input: "many-channels.mkv",
+      codec: flacAudio[0].codec_name,
+      channels: flacAudio[0].channels,
+    });
     record("source-formats", { outputs: rows });
   });
 

@@ -201,6 +201,23 @@ function addSourceFormatFixtures({ ffmpeg, fixtureDir, add }) {
     ],
     "height-audio",
   );
+  // 9.1.6 has 16 channels, beyond FLAC's 8-channel limit.
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi(TEST_VIDEO),
+      ...lavfi("anullsrc=channel_layout=9.1.6:sample_rate=48000"),
+      ...x264,
+      "-pix_fmt",
+      "yuv420p",
+      "-c:a",
+      "pcm_s16le",
+      "-t",
+      "2",
+      add("many-channels.mkv"),
+    ],
+    "many-channels",
+  );
   // A camera MOV with a timecode (tmcd) data stream.
   runFfmpeg(
     ffmpeg,

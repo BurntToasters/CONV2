@@ -25,16 +25,20 @@
 - **Conversion:** NVIDIA decoding uses native NVDEC instead of `*_cuvid`, so 4:2:2 and 10-bit sources no longer hang or fail and HDR10 metadata is kept. Rotated phone videos decode in software so they stay upright. AMD systems whose default adapter is not the AMD GPU retry with software decode.
 - **Conversion:** Audio with height or other layouts the AAC encoder rejects (such as 7.1.4) is now downmixed to a supported layout instead of failing. AV1 CPU presets are limited to 0-9.
 - **Conversion:** Audio presets on a file with no audio track now say so instead of reporting a missing video track.
+- **Conversion:** FLAC extraction now works for sources with more than 8 channels by downmixing.
 - **Files:** TS, MTS, M2TS, MXF, OGV, VOB, ASF, 3G2 and GIF files can now be picked and dropped.
+- **Files:** Drops and picks that mix supported and unsupported files now say how many were skipped.
 - **Remux:** MKV remux skips data streams such as camera timecode and converts MP4 subtitles to SRT. AVI sources with B-frames remux to MP4 and MKV without errors or dropped frames.
 - **File recovery:** CONV2 verifies the output before trashing an original. It retains changed sources, preserves incomplete recoveries and reports when a selected output folder is unavailable.
+- **File recovery:** Abandoned hidden staging folders with partial output are cleaned up before the next batch.
 - **Desktop:** Finder opens media during startup or while Settings is open. A failed single-file conversion offers Retry, and keyboard focus stays in the active dialog.
 - **Windows:** The NSIS installer is now the only installer. MSI and Portable packages are retired, and the Microsoft Store package is an MSIX bundle under the existing Store product.
 - **macOS:** The minimum system version is now macOS 15.
+- **macOS:** Builds no longer request the library-validation and unsigned-memory entitlements.
 - **Linux:** Public releases ship the x64 AppImage and the x64 Flatpak sideload. arm64 build wiring remains for the future.
 - **UI:** The licenses view now also lists every Rust crate used by the backend.
 - **Testing:** The end-to-end suite now drives the real app through WebdriverIO against the packaged binaries, including the full preset conversion matrix and accessibility audits.
-- **Codebase:** Rust toolchain pinned to `1.99.1` via `rust-toolchain.toml`.
+- **Codebase:** Rust toolchain pinned to `1.100.1` via `rust-toolchain.toml`.
 
 ## Changes in `v1.7.0:`
 

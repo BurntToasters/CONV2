@@ -40,19 +40,6 @@ runbook.
 **Acceptance.** The arm64 AppImage and Flatpak pass the packaged-artifact QA in
 `docs/RELEASE-STABLE.md`.
 
-## Per-sidecar macOS entitlements
-
-Today one entitlements file signs the app and both sidecars. Neither sidecar
-needs the broad exceptions that file grants.
-
-**Plan.** Sign the sidecars with a minimal file, then regenerate the updater
-bundles and re-notarize, in that order, because re-signing after notarization
-breaks the staple.
-
-**Acceptance.** `codesign --verify --deep --strict`, `xcrun stapler validate`,
-and `spctl` pass on the final app, and `scripts/zip-macos.js` checks each
-sidecar against its own expected entitlements.
-
 ## Accessibility
 
 The Convert button uses theme-specific text colors. The E2E accessibility check requires zero axe violations across all four themes.

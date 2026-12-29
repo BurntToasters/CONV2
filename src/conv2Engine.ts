@@ -841,6 +841,23 @@ const getErrorMessage = (err: unknown): string => {
   return err instanceof Error ? err.message : String(err);
 };
 
+const openExternalUrl = (url: string): void => {
+  void api.openExternal(url).catch((error: unknown) => showStatus('error', getErrorMessage(error)));
+};
+
+const revealOutputPath = (path: string): void => {
+  void api.revealPath(path).catch((error: unknown) => showStatus('error', getErrorMessage(error)));
+};
+
+const selectOutputDirectorySafely = async (): Promise<string | null> => {
+  try {
+    return await api.selectOutputDirectory();
+  } catch (error) {
+    showStatus('error', getErrorMessage(error));
+    return null;
+  }
+};
+
 /** Puts the backend's last accepted values back into memory for `keys`. */
 const restoreCommittedSettings = (keys: readonly string[]): void => {
   const target = settings as unknown as Record<string, unknown>;
@@ -1244,7 +1261,6 @@ const hasBlockingModalForShortcuts = (): boolean => Boolean(getTopVisibleModal()
 const openLogsModal = (): void => {
   if (
     isSetupWizardBlockingUi() ||
-    elements.settingsModal.classList.contains('visible') ||
     elements.dynamicModal.classList.contains('visible') ||
     elements.errorDetailsModal.classList.contains('visible')
   ) {
@@ -1334,7 +1350,7 @@ export const handleAppMenuAction = (event: {
       break;
     case 'show-in-folder':
       if (lastOutputPath) {
-        void api.revealPath(lastOutputPath);
+        revealOutputPath(lastOutputPath);
       }
       break;
     default:
@@ -2002,33 +2018,33 @@ const setupEventListeners = () => {
 
   document.getElementById('support-link')?.addEventListener('click', (e) => {
     e.preventDefault();
-    void api.openExternal('https://rosie.run/support');
+    openExternalUrl('https://rosie.run/support');
   });
 
   elements.supportBtn.addEventListener('click', () => {
-    void api.openExternal('https://rosie.run/support');
+    openExternalUrl('https://rosie.run/support');
   });
 
   elements.versionLink.addEventListener('click', (e) => {
     e.preventDefault();
     if (elements.versionLink.href) {
-      void api.openExternal(elements.versionLink.href);
+      openExternalUrl(elements.versionLink.href);
     }
   });
 
   document.getElementById('help-link')?.addEventListener('click', (e) => {
     e.preventDefault();
-    void api.openExternal('https://help.rosie.run/conv2/en-us/faq');
+    openExternalUrl('https://help.rosie.run/conv2/en-us/faq');
   });
 
   document.getElementById('about-privacy')?.addEventListener('click', (e) => {
     e.preventDefault();
-    void api.openExternal('https://help.rosie.run/conv2/en-us/privacy-policy');
+    openExternalUrl('https://help.rosie.run/conv2/en-us/privacy-policy');
   });
 
   document.getElementById('rosie-run')?.addEventListener('click', (e) => {
     e.preventDefault();
-    void api.openExternal('https://rosie.run');
+    openExternalUrl('https://rosie.run');
   });
 
   elements.dropZone.addEventListener('click', (e: MouseEvent) => {
@@ -2068,16 +2084,10 @@ const setupEventListeners = () => {
     if (event.type !== 'drop') {
       return;
     }
-    const filePaths = event.paths.filter(
-      (filePath) => filePath.length > 0 && hasAcceptedVideoExtension(filePath)
+    void applySelectedFilePaths(
+      event.paths,
+      'Unsupported file type. Drop a video or audio file (MP4, MKV, MP3, …).'
     );
-    if (event.paths.length > 0 && filePaths.length === 0) {
-      showStatus('error', 'Unsupported file type. Drop a video file (MP4, MKV, MOV, …).');
-      return;
-    }
-    if (filePaths.length > 0) {
-      void handleFileSelect(filePaths);
-    }
   });
 
   elements.presetPanelToggle.addEventListener('click', () => {
@@ -2506,7 +2516,7 @@ const setupEventListeners = () => {
 
   elements.showInFolderBtn?.addEventListener('click', () => {
     if (lastOutputPath) {
-      void api.revealPath(lastOutputPath);
+      revealOutputPath(lastOutputPath);
     }
   });
 
@@ -2580,7 +2590,7 @@ const setupEventListeners = () => {
   });
 
   elements.outputDirBtn.addEventListener('click', async () => {
-    const dir = await api.selectOutputDirectory();
+    const dir = await selectOutputDirectorySafely();
     if (dir) {
       await persistSettingsChange(
         () => {
@@ -2867,11 +2877,11 @@ const setupEventListeners = () => {
     applyGpuModeUi,
     persistGpuMode,
     selectOutputDirectory: async () => {
-      const dir = await api.selectOutputDirectory();
+      const dir = await selectOutputDirectorySafely();
       return dir || undefined;
     },
     openHelp: () => {
-      void api.openExternal('https://help.rosie.run/conv2/en-us/faq');
+      openExternalUrl('https://help.rosie.run/conv2/en-us/faq');
     },
     focusFirstIn: focusFirstInteractiveElement,
     isFfmpegInstalled: () => ffmpegInstalled,
@@ -3025,20 +3035,43 @@ const handleFileSelect = async (
   await refreshSelectedFilesUi();
 };
 
+const applySelectedFilePaths = async (
+  paths: string[],
+  unsupportedMessage: string
+): Promise<void> => {
+  if (paths.length === 0) {
+    return;
+  }
+  const filePaths = paths.filter(
+    (filePath) => filePath.length > 0 && hasAcceptedVideoExtension(filePath)
+  );
+  if (filePaths.length === 0) {
+    showStatus('error', unsupportedMessage);
+    return;
+  }
+  try {
+    await handleFileSelect(filePaths);
+  } catch (error) {
+    showStatus('error', getErrorMessage(error));
+    return;
+  }
+  const skippedCount = paths.length - filePaths.length;
+  if (skippedCount > 0) {
+    showStatus(
+      'warning',
+      `Skipped ${skippedCount} unsupported ${skippedCount === 1 ? 'file' : 'files'}.`
+    );
+  }
+};
+
 /** Native file dialog; the webview's input[type=file] cannot yield paths. */
 const openFilePicker = async (): Promise<void> => {
   try {
     const selected = await api.selectInputFiles();
-    const filePaths = selected.filter(
-      (filePath) => filePath.length > 0 && hasAcceptedVideoExtension(filePath)
+    await applySelectedFilePaths(
+      selected,
+      'Unsupported file type. Pick a video or audio file (MP4, MKV, MP3, …).'
     );
-    if (selected.length > 0 && filePaths.length === 0) {
-      showStatus('error', 'Unsupported file type. Pick a video file (MP4, MKV, MOV, …).');
-      return;
-    }
-    if (filePaths.length > 0) {
-      await handleFileSelect(filePaths);
-    }
   } catch (err) {
     showStatus('error', `Could not open the file picker: ${getErrorMessage(err)}`);
   }

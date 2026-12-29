@@ -5,6 +5,7 @@ import path from "path";
 import crypto from "crypto";
 import { execSync, spawnSync } from "child_process";
 import os from "os";
+import { createRequire } from "module";
 import { fileURLToPath } from "url";
 import {
   normalizeUpdaterSignature,
@@ -15,6 +16,9 @@ import githubCli from "./github-cli.cjs";
 import { assertStableReleaseOverridesAllowed } from "./release-policy.cjs";
 import draftMetadata from "./release-draft-metadata.cjs";
 import { isDirectExecutionOf } from "./direct-execution.mjs";
+
+const require = createRequire(import.meta.url);
+const { gpgToolsFor } = require("./gpg-tools.cjs");
 
 const { assertGitHubCliAuthenticated, githubApi, uploadReleaseAsset } =
   githubCli;
@@ -117,6 +121,7 @@ const isChecksumTextName = rx(
   // Target keys include prerelease names such as darwin-beta-aarch64.
   /^SHA256SUMS(?:-[a-z0-9_-]+)?\.txt$/i,
 );
+const BUILD_COMMIT_ASSET = /^build-commit-[a-z0-9_-]+\.json$/i;
 
 // CONV2 v2 ships NSIS Setup.exe, macOS dmg/zip, .app.tar.gz/.app.tar.zst,
 // AppImage, and Flatpak only. ROSI also collected .msi/.nsis.zip/
@@ -251,10 +256,10 @@ function currentWindowsAuthenticodeAttestation(buildSession) {
   return filePath;
 }
 
-function clearReleaseStaging() {
-  if (!fs.existsSync(releaseDir)) return;
-  for (const name of fs.readdirSync(releaseDir)) {
-    const fullPath = path.join(releaseDir, name);
+function clearReleaseStaging(directory = releaseDir) {
+  if (!fs.existsSync(directory)) return;
+  for (const name of fs.readdirSync(directory)) {
+    const fullPath = path.join(directory, name);
     let isFile = false;
     try {
       isFile = fs.statSync(fullPath).isFile();
@@ -262,7 +267,12 @@ function clearReleaseStaging() {
       continue;
     }
     if (!isFile) continue;
-    if (isArtifact(name) || name.endsWith(".asc") || isChecksumTextName(name)) {
+    if (
+      isArtifact(name) ||
+      name.endsWith(".asc") ||
+      isChecksumTextName(name) ||
+      BUILD_COMMIT_ASSET.test(name)
+    ) {
       fs.rmSync(fullPath, { force: true });
     }
   }
@@ -759,7 +769,11 @@ function checksumGroupsForArtifacts(
 ) {
   const candidates = files.filter((filePath) => {
     const name = path.basename(filePath);
-    return !name.endsWith(".asc") && !isChecksumTextName(name);
+    return (
+      !name.endsWith(".asc") &&
+      !isChecksumTextName(name) &&
+      !BUILD_COMMIT_ASSET.test(name)
+    );
   });
   const manifestTargetKeys = Array.from(
     new Set(
@@ -880,7 +894,8 @@ function collectArtifacts() {
         artifactMatchesVersion(n) &&
         !isPerTargetManifest(n) &&
         !n.endsWith(".asc") &&
-        !isChecksumTextName(n),
+        !isChecksumTextName(n) &&
+        !BUILD_COMMIT_ASSET.test(n),
     )
     .map((n) => path.join(releaseDir, n));
 
@@ -933,9 +948,15 @@ function sha256(filePath) {
 function generateChecksums(files) {
   const channelVariants = updaterChannelVariants(IS_PRERELEASE);
   const buckets = checksumGroupsForArtifacts(files, channelVariants);
+  const targetKeys = Array.from(buckets.keys()).sort();
+  for (const targetKey of targetKeys) {
+    if (!/^[a-z0-9_-]+$/.test(targetKey)) {
+      throw new Error(`Unsupported checksum bucket key "${targetKey}".`);
+    }
+  }
 
   const outputs = [];
-  for (const targetKey of Array.from(buckets.keys()).sort()) {
+  for (const targetKey of targetKeys) {
     const uniqueFiles = Array.from(new Set(buckets.get(targetKey)));
     const entries = uniqueFiles
       .sort((a, b) => path.basename(a).localeCompare(path.basename(b)))
@@ -949,46 +970,56 @@ function generateChecksums(files) {
   return outputs;
 }
 
-function resolveGpgExecutable() {
-  const override = String(process.env.CONV2_GPG || "").trim();
-  if (override) {
-    if (!fs.existsSync(override)) {
-      throw new Error(`CONV2_GPG points at a missing file: ${override}`);
-    }
-    return override;
-  }
-  const probe = spawnSync("gpg", ["--version"], { encoding: "utf8" });
-  if (!probe.error && probe.status === 0) return "gpg";
-  if (process.platform === "win32") {
-    const roots = [
-      process.env.ProgramFiles,
-      process.env.ProgramW6432,
-      process.env["ProgramFiles(x86)"],
-      "C:\\Program Files",
-    ].filter(Boolean);
-    for (const base of new Set(roots)) {
-      const candidate = path.win32.join(base, "Git", "usr", "bin", "gpg.exe");
-      if (fs.existsSync(candidate)) {
-        const check = spawnSync(candidate, ["--version"], { encoding: "utf8" });
-        if (!check.error && check.status === 0) return candidate;
-      }
-    }
-  }
-  throw new Error("gpg not found. Install GnuPG and try again.");
-}
-
-function gpgArgPath(filePath, command) {
-  if (process.platform !== "win32") return filePath;
-  const isMsys = /\/git\/usr\/bin\/gpg(\.exe)?$/i.test(
-    command.replace(/\\/g, "/"),
+// Each platform records the commit it built from so --skip-check uploads can
+// be checked against the draft target commit.
+function buildCommitAssetName(checksumName) {
+  const match = String(checksumName || "").match(
+    /^SHA256SUMS-([a-z0-9_-]+)\.txt$/i,
   );
-  if (!isMsys) return filePath;
-  const resolved = path.win32.resolve(filePath).replace(/\\/g, "/");
-  const drive = /^([A-Za-z]):\/(.*)$/.exec(resolved);
-  return drive ? `/${drive[1].toLowerCase()}/${drive[2]}` : resolved;
+  if (!match) {
+    throw new Error(
+      `Cannot derive a build record for ${checksumName}; expected SHA256SUMS-<platform>.txt.`,
+    );
+  }
+  return `build-commit-${match[1]}.json`;
 }
 
-function signFile(filePath, gpgCommand = resolveGpgExecutable()) {
+function buildCommitRecord({ commit, version, tag, platform }) {
+  if (!/^[0-9a-f]{40}$/i.test(String(commit || ""))) {
+    throw new Error(
+      "Build record commit must be a 40-character hexadecimal SHA.",
+    );
+  }
+  if (!version || !tag || !platform) {
+    throw new Error("Build record needs a version, tag, and platform.");
+  }
+  return { commit, version, tag, platform };
+}
+
+function writeBuildCommitRecords({
+  checksumFiles,
+  commit,
+  version,
+  tag,
+  directory = releaseDir,
+}) {
+  return checksumFiles.map((checksumFile) => {
+    const checksumName = path.basename(checksumFile);
+    const assetName = buildCommitAssetName(checksumName);
+    const platform = checksumName.slice("SHA256SUMS-".length, -".txt".length);
+    const record = buildCommitRecord({ commit, version, tag, platform });
+    const destination = path.join(directory, assetName);
+    fs.writeFileSync(destination, `${JSON.stringify(record, null, 2)}\n`);
+    console.log(`  + ${assetName}`);
+    return destination;
+  });
+}
+
+function signFile(filePath, options = {}) {
+  const normalized =
+    typeof options === "string" ? { gpg: options } : (options ?? {});
+  const { spawn = spawnSync, gpg, platform = process.platform } = normalized;
+  const { command, toGpg } = gpgToolsFor({ spawn, gpg, platform });
   const asc = `${filePath}.asc`;
   const args = ["--batch", "--yes", "--armor", "--detach-sign"];
   if (GPG_KEY_ID) {
@@ -998,13 +1029,9 @@ function signFile(filePath, gpgCommand = resolveGpgExecutable()) {
   if (usePassphraseStdin) {
     args.push("--pinentry-mode", "loopback", "--passphrase-fd", "0");
   }
-  args.push(
-    "--output",
-    gpgArgPath(asc, gpgCommand),
-    gpgArgPath(filePath, gpgCommand),
-  );
+  args.push("--output", toGpg(asc), toGpg(filePath));
 
-  const result = spawnSync(gpgCommand, args, {
+  const result = spawn(command, args, {
     stdio: "pipe",
     input: usePassphraseStdin ? `${GPG_PASSPHRASE}\n` : undefined,
     timeout: 120_000,
@@ -1496,15 +1523,18 @@ async function uploadAllAssets(
 async function syncBetaManifestsToLatestStable(
   uploadedFiles,
   currentReleaseId,
+  { request = ghRequest, log = console, apply = null } = {},
 ) {
   const betaManifests = uploadedFiles.filter((filePath) =>
     /^latest-[a-z0-9]+-beta-[a-z0-9_-]+\.json$/i.test(path.basename(filePath)),
   );
-  if (betaManifests.length === 0) return;
+  if (betaManifests.length === 0) {
+    throw new Error(`No beta manifests to sync for ${TAG}.`);
+  }
 
   let latestStable;
   try {
-    latestStable = await ghRequest(
+    latestStable = await request(
       "GET",
       `/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest`,
     );
@@ -1514,30 +1544,39 @@ async function syncBetaManifestsToLatestStable(
     );
   }
 
-  if (!latestStable?.id || !latestStable?.upload_url) return;
-  if (latestStable.id === currentReleaseId) {
-    console.warn(
-      "  ! syncBetaManifests: latest stable is the current release; sync skipped. Publish a stable release before running beta builds.",
+  if (
+    !latestStable?.id ||
+    !latestStable.upload_url ||
+    latestStable.draft ||
+    latestStable.prerelease ||
+    latestStable.id === currentReleaseId
+  ) {
+    throw new Error(
+      `Cannot sync ${TAG}: /releases/latest must be a separate published stable release.`,
     );
-    return;
   }
 
-  await withBetaManifestSyncLock(latestStable, async ({ assertStillHeld }) => {
-    await assertStillHeld();
-    await replaceReleaseAssetsTransactionally(latestStable, betaManifests, {
-      assertStillHeld,
-    });
-    await assertStillHeld();
-    await cleanupTransactionalStagingAssets(latestStable);
-  });
-  for (const filePath of betaManifests) {
-    console.log(
-      `  ~ synced ${path.basename(filePath)} to latest stable release`,
+  if (typeof apply === "function") {
+    await apply({ latestStable, betaManifests });
+  } else {
+    await withBetaManifestSyncLock(
+      latestStable,
+      async ({ assertStillHeld }) => {
+        await assertStillHeld();
+        await replaceReleaseAssetsTransactionally(latestStable, betaManifests, {
+          assertStillHeld,
+        });
+        await assertStillHeld();
+        await cleanupTransactionalStagingAssets(latestStable);
+      },
     );
+  }
+  for (const filePath of betaManifests) {
+    log.log(`  ~ synced ${path.basename(filePath)} to latest stable release`);
   }
 }
 
-function requiredPublishedBetaManifestNames() {
+function requiredPublishedBetaManifestNames(availableNames) {
   const targets = new Set([
     "windows-beta-x86_64",
     "windows-beta-x86_64-nsis",
@@ -1552,6 +1591,17 @@ function requiredPublishedBetaManifestNames() {
     "linux-beta-x86_64",
     "linux-beta-x86_64-appimage",
   ]);
+  // Explicit recovery can omit a whole platform, never single endpoints.
+  if (availableNames !== undefined) {
+    for (const target of targets) {
+      const [platform] = target.split("-");
+      const prefix = `latest-${platform}-beta-`;
+      if (!availableNames.some((name) => name.startsWith(prefix))) {
+        targets.delete(target);
+      }
+    }
+    if (!targets.size) throw new Error(`No beta manifests found for ${TAG}.`);
+  }
   if (REQUIRE_LINUX_AARCH64) {
     for (const suffix of ["", "-appimage"]) {
       targets.add(`linux-beta-aarch64${suffix}`);
@@ -1568,8 +1618,13 @@ function requiredPublishedBetaManifestNames() {
   return Array.from(targets, (target) => `latest-${target}.json`).sort();
 }
 
-function expectedPublishedBetaManifestNames(actualNames = []) {
-  const expected = new Set(requiredPublishedBetaManifestNames());
+function expectedPublishedBetaManifestNames(
+  actualNames = [],
+  { availableOnly = false } = {},
+) {
+  const expected = new Set(
+    requiredPublishedBetaManifestNames(availableOnly ? actualNames : undefined),
+  );
   const optionalGroups = [
     ["", "-appimage"].map(
       (suffix) => `latest-linux-beta-aarch64${suffix}.json`,
@@ -1656,18 +1711,34 @@ function validatePublishedBetaManifest({ name, contents, releaseAssetNames }) {
   return referencedArtifacts;
 }
 
-async function loadAndVerifyPublishedBetaManifests(currentRelease) {
+async function loadAndVerifyPublishedBetaManifests(
+  currentRelease,
+  options = {},
+) {
   const assets = await listReleaseAssets(currentRelease.id);
   const byName = new Map(assets.map((asset) => [asset.name, asset]));
   const actualNames = assets
     .map((asset) => asset.name)
     .filter((name) => /^latest-[a-z0-9]+-beta-[a-z0-9_-]+\.json$/i.test(name))
     .sort();
-  const expectedNames = expectedPublishedBetaManifestNames(actualNames);
+  const expectedNames = expectedPublishedBetaManifestNames(
+    actualNames,
+    options,
+  );
   if (JSON.stringify(actualNames) !== JSON.stringify(expectedNames)) {
     throw new Error(
       `Published beta manifest set is incomplete or unexpected. Expected: ${expectedNames.join(", ")}. Found: ${actualNames.join(", ")}.`,
     );
+  }
+  if (options.availableOnly) {
+    const skipped = requiredPublishedBetaManifestNames().filter(
+      (name) => !actualNames.includes(name),
+    );
+    if (skipped.length) {
+      console.warn(
+        `Leaving absent beta targets unchanged: ${skipped.join(", ")}`,
+      );
+    }
   }
 
   const temporaryDirectory = fs.mkdtempSync(
@@ -1750,12 +1821,15 @@ async function loadAndVerifyPublishedBetaManifests(currentRelease) {
 function buildUploadList({
   artifacts,
   checksumFiles,
+  buildCommitFiles = [],
   signatureFiles,
   stagingDirectory = releaseDir,
 }) {
   const resolvedStagingDirectory = path.resolve(stagingDirectory);
   const unsigned = new Set(
-    [...artifacts, ...checksumFiles].map((filePath) => path.resolve(filePath)),
+    [...artifacts, ...checksumFiles, ...buildCommitFiles].map((filePath) =>
+      path.resolve(filePath),
+    ),
   );
   const groups = [
     [
@@ -1764,6 +1838,11 @@ function buildUploadList({
       "artifact, manifest, or Authenticode attestation",
     ],
     [checksumFiles, (name) => isChecksumTextName(name), "checksum manifest"],
+    [
+      buildCommitFiles,
+      (name) => BUILD_COMMIT_ASSET.test(name),
+      "build commit record",
+    ],
     [
       signatureFiles,
       (name, filePath) =>
@@ -1815,7 +1894,7 @@ async function main() {
     process.exit(1);
   }
   try {
-    resolveGpgExecutable();
+    gpgToolsFor();
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
@@ -1827,12 +1906,22 @@ async function main() {
 
   console.log("[3/5] Generating checksums...");
   const checksumFiles = generateChecksums(artifacts);
+  const buildCommitFiles = writeBuildCommitRecords({
+    checksumFiles,
+    commit: currentReleaseCommit(),
+    version: VERSION,
+    tag: TAG,
+  });
 
   console.log("[4/5] Signing...");
   const ascFiles = signArtifacts(artifacts);
   for (const checksumFile of checksumFiles) {
     ascFiles.push(signFile(checksumFile));
     console.log(`  + ${path.basename(checksumFile)}.asc`);
+  }
+  for (const recordFile of buildCommitFiles) {
+    ascFiles.push(signFile(recordFile));
+    console.log(`  + ${path.basename(recordFile)}.asc`);
   }
 
   console.log("[5/5] Uploading to GitHub...");
@@ -1847,6 +1936,7 @@ async function main() {
   const everything = buildUploadList({
     artifacts,
     checksumFiles,
+    buildCommitFiles,
     signatureFiles: ascFiles,
   });
   await uploadAllAssets(release, everything);
@@ -1895,8 +1985,10 @@ async function syncBetaManifestsAfterPublish() {
   if (!currentRelease.published_at) {
     throw new Error(`Release ${TAG} has no published timestamp.`);
   }
-  const betaManifests =
-    await loadAndVerifyPublishedBetaManifests(currentRelease);
+  const betaManifests = await loadAndVerifyPublishedBetaManifests(
+    currentRelease,
+    { availableOnly: process.argv.includes("--available") },
+  );
 
   console.log(
     `Syncing ${betaManifests.length} beta updater manifest(s) from ${TAG} onto /releases/latest…`,
@@ -1926,11 +2018,15 @@ export {
   isArtifact,
   isPerArchTauriAppArchive,
   assertReleaseTargetsCommit,
+  buildCommitAssetName,
+  buildCommitRecord,
   buildUploadList,
   checksumTargetKeysForArtifactName,
   checksumGroupsForArtifacts,
+  clearReleaseStaging,
   pickNewestByBasename,
   isSignable,
+  signFile,
   isChecksumTextName,
   isDirectExecution,
   isExplicitTruthy,
@@ -1944,4 +2040,5 @@ export {
   validatePublishedBetaManifest,
   syncBetaManifestsToLatestStable,
   updaterChannelVariants,
+  writeBuildCommitRecords,
 };

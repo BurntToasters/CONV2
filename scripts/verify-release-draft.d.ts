@@ -11,9 +11,43 @@ export function requiredDraftBetaManifestNames(options?: {
 export function requiredDraftChecksumNames(options?: {
   requireLinuxAarch64?: boolean;
 }): string[];
+export function requiredDraftBuildCommitNames(options?: {
+  requireLinuxAarch64?: boolean;
+}): string[];
 export function requiredDraftAssetNames(options?: {
   requireLinuxAarch64?: boolean;
 }): string[];
+export function assertBuildCommitRecords(options: {
+  targetCommitish: string;
+  records: Map<string, string> | Iterable<[string, string]>;
+  requireLinuxAarch64?: boolean;
+}): void;
+export function assertGpgValidSignature(options: {
+  statusOutput: string;
+  expectedFingerprint: string;
+}): void;
+export function resolveExpectedGpgSigner(options?: {
+  keyId?: string;
+  spawn?: typeof import("node:child_process").spawnSync;
+  gpg?: string;
+  platform?: NodeJS.Platform;
+}): string;
+export function verifyGpgDetachedSignature(options: {
+  signaturePath: string;
+  signedPath: string;
+  expectedFingerprint: string;
+  spawn?: typeof import("node:child_process").spawnSync;
+  gpg?: string;
+  platform?: NodeJS.Platform;
+}): void;
+export function downloadDraftAsset(
+  repoOwner: string,
+  repoName: string,
+  asset: { id?: number; name?: string },
+  destination: string,
+  token: string,
+  options?: { timeoutMs?: number; fetchImpl?: typeof fetch },
+): Promise<void>;
 export function assertDraftReleaseShape(options: {
   release: {
     draft?: boolean;

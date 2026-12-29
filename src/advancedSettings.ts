@@ -564,6 +564,7 @@ export const createAdvancedSettingsController = (
         setAdvancedFormatControlValues(previousSettings);
       }
       showStatus('error', `Failed to save advanced format settings: ${getErrorMessage(err)}`);
+      throw err;
     }
   };
 
@@ -575,14 +576,14 @@ export const createAdvancedSettingsController = (
           if (canSyncControls()) {
             setAdvancedFormatControlValues(deps.getSettings().advancedFormatSettings);
           }
-        });
+        }).catch(() => undefined);
       }
       return;
     }
     const nextAdvancedSettings = readAdvancedFormatControls();
     void enqueueAdvancedSettingsTask((canSyncControls) =>
       persistAdvancedFormatSettings(nextAdvancedSettings, normalize, canSyncControls)
-    );
+    ).catch(() => undefined);
   };
 
   const cancelPendingSave = (): void => {
@@ -631,6 +632,7 @@ export const createAdvancedSettingsController = (
           setAdvancedFormatControlValues(previousSettings);
         }
         showStatus('error', `Failed to reset ${label} settings: ${getErrorMessage(err)}`);
+        throw err;
       }
     });
   };
@@ -662,7 +664,7 @@ export const createAdvancedSettingsController = (
     ];
     for (const [button, format, label] of resets) {
       button.addEventListener('click', () => {
-        void resetFormat(format, label);
+        void resetFormat(format, label).catch(() => undefined);
       });
     }
   };

@@ -1,7 +1,8 @@
-//! Private FFmpeg staging: hidden per-attempt directories, stale-directory
-//! sweeping, and no-replace publication as `<base>_converted[_N].<ext>`.
-//! No placeholder is created before a conversion, so a crash or kill leaves
-//! no junk at the final name; the name is chosen only when publishing.
+//! Private FFmpeg staging: hidden per-attempt directories, sweeping abandoned
+//! stages (including partial output), and no-replace publication as
+//! `<base>_converted[_N].<ext>`. No placeholder is created before a
+//! conversion, so a crash or kill leaves no junk at the final name; the name
+//! is chosen only when publishing.
 
 use crate::ffmpeg_args;
 use std::path::{Path, PathBuf};
@@ -153,7 +154,14 @@ impl StagedOutput {
                 set_hidden(&recovered, false);
                 recovered.join(self.file.file_name().unwrap_or_default())
             }
-            Err(_) => self.file.clone(),
+            Err(_) => {
+                // Keep a finished file that stayed in the stage out of reach of sweeps.
+                if let Some(lease) = self.lease.as_mut() {
+                    let _ = lease.set_len(0);
+                    let _ = std::fs::remove_file(self.dir.join("lease"));
+                }
+                self.file.clone()
+            }
         }
     }
 }
@@ -336,8 +344,11 @@ pub(super) fn install_no_replace(staged: &Path, destination: &Path) -> std::io::
     Ok(())
 }
 
-/// Sweep only empty, recognized stages whose filesystem lease is available.
+/// Sweep abandoned stages whose lease is valid and unlocked and that hold only
+/// `lease` plus regular files with stem `output`. Any other entry or link
+/// leaves the whole stage untouched.
 pub fn sweep_stale(output_dir: &Path) {
+    use std::ffi::OsStr;
     use std::io::Read;
     let Ok(entries) = std::fs::read_dir(output_dir) else {
         return;
@@ -372,12 +383,49 @@ pub fn sweep_stale(output_dir: &Path) {
         if lease.read_exact(&mut bytes).is_err() || bytes != LEASE {
             continue;
         }
-        if std::fs::read_dir(&dir)
-            .is_ok_and(|mut files| files.all(|item| item.is_ok_and(|v| v.file_name() == "lease")))
-        {
-            let _ = std::fs::remove_file(marker);
-            drop(lease);
-            let _ = std::fs::remove_dir(dir);
+        let Ok(items) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut outputs = Vec::new();
+        let mut valid = true;
+        for item in items {
+            let Ok(item) = item else {
+                valid = false;
+                break;
+            };
+            let Ok(kind) = item.file_type() else {
+                valid = false;
+                break;
+            };
+            let name = item.file_name();
+            if name == "lease" {
+                if !kind.is_file() {
+                    valid = false;
+                    break;
+                }
+            } else if kind.is_file()
+                && Path::new(&name).file_stem() == Some(OsStr::new(STAGE_FILE_STEM))
+            {
+                outputs.push(item.path());
+            } else {
+                valid = false;
+                break;
+            }
         }
+        if !valid {
+            continue;
+        }
+        let mut cleaned = true;
+        for path in outputs {
+            if std::fs::remove_file(&path).is_err() && std::fs::symlink_metadata(&path).is_ok() {
+                cleaned = false;
+            }
+        }
+        if !cleaned {
+            continue;
+        }
+        let _ = std::fs::remove_file(&marker);
+        drop(lease);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

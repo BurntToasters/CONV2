@@ -8,6 +8,7 @@ export interface ReleaseIdentity {
   rustc: string;
   packageLockSha256: string;
   cargoLockSha256: string;
+  localCargoConfigSha256: string | null;
 }
 
 export interface ReleaseSession extends ReleaseIdentity {
@@ -39,14 +40,30 @@ export const DEFAULT_MAX_AGE_MS: number;
 export const QUALITY_GATE_RELATIVE_PATH: string;
 export const RELEASE_SESSION_RELATIVE_PATH: string;
 
-export function currentReleaseIdentity(root?: string): ReleaseIdentity;
+export function localCargoConfigSha256(
+  cwd?: string,
+  env?: NodeJS.ProcessEnv,
+): string | null;
+export function currentReleaseIdentity(
+  root?: string,
+  env?: NodeJS.ProcessEnv,
+  run?: (command: string, args: string[], root: string) => string,
+): ReleaseIdentity;
 export function porcelainPaths(statusText: string): string[];
 export function isIgnorableReleaseDirtyPath(filePath: string): boolean;
-export function createReleaseSession(root?: string): ReleaseSession;
+export function createReleaseSession(
+  root?: string,
+  options?: Record<string, unknown>,
+): ReleaseSession;
 export function clearQualityGateProof(root?: string): void;
 export function recordSuccessfulQualityGate(
   root?: string,
-  options?: { skipE2e?: boolean; gateStartedAt?: number },
+  options?: {
+    skipE2e?: boolean;
+    gateStartedAt?: number;
+    env?: NodeJS.ProcessEnv;
+    run?: (command: string, args: string[], root: string) => string;
+  },
 ): {
   recorded: boolean;
   dirtyFiles: string | null;
@@ -58,7 +75,12 @@ export function validateQualityGate(
 ): QualityGateProof;
 export function verifyQualityGate(
   root?: string,
-  options?: { now?: number; maxAgeMs?: number },
+  options?: {
+    now?: number;
+    maxAgeMs?: number;
+    env?: NodeJS.ProcessEnv;
+    run?: (command: string, args: string[], root: string) => string;
+  },
 ): QualityGateProof;
 export function validateReleaseSession(
   session: ReleaseSession,
@@ -67,5 +89,10 @@ export function validateReleaseSession(
 ): ReleaseSession;
 export function verifyReleaseSession(
   root?: string,
-  options?: { now?: number; maxAgeMs?: number },
+  options?: {
+    now?: number;
+    maxAgeMs?: number;
+    env?: NodeJS.ProcessEnv;
+    run?: (command: string, args: string[], root: string) => string;
+  },
 ): ReleaseSession;

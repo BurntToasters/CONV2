@@ -13,7 +13,7 @@ separate-locales: false
 
 finish-args:
   - --share=ipc
-  - --socket=x11
+  - --socket=fallback-x11
   - --socket=wayland
   # GPU acceleration (hardware encoding).
   - --device=dri

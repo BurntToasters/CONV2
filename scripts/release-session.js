@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { execFileSync } from "child_process";
 import { fileURLToPath, pathToFileURL } from "url";
@@ -87,20 +88,62 @@ function sha256Text(value) {
   return crypto.createHash("sha256").update(value).digest("hex");
 }
 
-function currentReleaseIdentity(root = defaultRoot) {
+// Cargo reads config.toml and config from CARGO_HOME and every parent of
+// src-tauri, including git-ignored configs that git status cannot vouch for.
+const CARGO_CONFIG_NAMES = ["config.toml", "config"];
+
+function cargoConfigFiles(cwd, env) {
+  const directories = [env.CARGO_HOME || path.join(os.homedir(), ".cargo")];
+  for (let dir = path.resolve(cwd, "src-tauri"); ;) {
+    directories.push(path.join(dir, ".cargo"));
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  const files = [];
+  for (const directory of new Set(
+    directories.map((item) => path.resolve(item)),
+  )) {
+    for (const name of CARGO_CONFIG_NAMES) {
+      const file = path.join(directory, name);
+      if (fs.existsSync(file)) files.push(file);
+    }
+  }
+  return files;
+}
+
+/** Hash of every Cargo config a build in `cwd` may read, or null when none. */
+function localCargoConfigSha256(cwd = defaultRoot, env = process.env) {
+  const files = cargoConfigFiles(cwd, env);
+  if (files.length === 0) return null;
+  const hash = crypto.createHash("sha256");
+  for (const file of files) {
+    hash.update(`${file}\0`);
+    hash.update(fs.readFileSync(file));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+function currentReleaseIdentity(
+  root = defaultRoot,
+  env = process.env,
+  run = command,
+) {
   const packageJson = JSON.parse(
     fs.readFileSync(path.join(root, "package.json"), "utf8"),
   );
   return {
     version: String(packageJson.version ?? ""),
-    commit: command("git", ["rev-parse", "HEAD"], root),
-    sourceTree: command("git", ["rev-parse", "HEAD^{tree}"], root),
+    commit: run("git", ["rev-parse", "HEAD"], root),
+    sourceTree: run("git", ["rev-parse", "HEAD^{tree}"], root),
     platform: process.platform,
     arch: process.arch,
     node: process.version,
-    rustc: command("rustc", ["--version"], root),
+    rustc: run("rustc", ["--version"], root),
     packageLockSha256: sha256File(path.join(root, "package-lock.json")),
     cargoLockSha256: sha256File(path.join(root, "src-tauri", "Cargo.lock")),
+    localCargoConfigSha256: localCargoConfigSha256(root, env),
   };
 }
 
@@ -387,11 +430,16 @@ function verifyScreenshotArtifacts(screenshots, root, identity, scenario) {
 
 function recordSuccessfulQualityGate(
   root = defaultRoot,
-  { skipE2e = false, gateStartedAt = Date.now() } = {},
+  {
+    skipE2e = false,
+    gateStartedAt = Date.now(),
+    env = process.env,
+    run = command,
+  } = {},
 ) {
   let status;
   try {
-    status = command(
+    status = run(
       "git",
       ["status", "--porcelain=v1", "--untracked-files=all"],
       root,
@@ -407,7 +455,15 @@ function recordSuccessfulQualityGate(
       return { recorded: false, dirtyFiles: status };
     }
   }
-  const identity = currentReleaseIdentity(root);
+  let identity;
+  try {
+    identity = currentReleaseIdentity(root, env, run);
+  } catch (error) {
+    return {
+      recorded: false,
+      dirtyFiles: error instanceof Error ? error.message : String(error),
+    };
+  }
   const completedAt = Date.now();
   let evidence;
   if (skipE2e) {
@@ -483,7 +539,8 @@ function assertReleaseTreeClean(root = defaultRoot) {
   }
 }
 
-function verifyQualityGate(root = defaultRoot, options) {
+function verifyQualityGate(root = defaultRoot, options = {}) {
+  const { env = process.env, run = command, ...validationOptions } = options;
   const proofPath = path.join(root, QUALITY_GATE_RELATIVE_PATH);
   let proof;
   try {
@@ -493,18 +550,23 @@ function verifyQualityGate(root = defaultRoot, options) {
       `Release quality-gate proof is missing or invalid. Run test:all first: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  const identity = currentReleaseIdentity(root);
-  const validated = validateQualityGate(proof, identity, options);
+  const identity = currentReleaseIdentity(root, env, run);
+  const validated = validateQualityGate(proof, identity, validationOptions);
   if (validated.scope === "full") {
     verifyFullE2eEvidence(validated, root, identity);
   }
   return validated;
 }
 
-function createReleaseSession(root = defaultRoot) {
-  const qualityGate = verifyQualityGate(root);
+function createReleaseSession(root = defaultRoot, options = {}) {
+  const { env = process.env, run = command, ...validationOptions } = options;
+  const qualityGate = verifyQualityGate(root, {
+    env,
+    run,
+    ...validationOptions,
+  });
   return {
-    ...currentReleaseIdentity(root),
+    ...currentReleaseIdentity(root, env, run),
     qualityGateCompletedAt: qualityGate.completedAt,
     qualityGateScope: qualityGate.scope,
     qualityGateArtifactSha256: sha256File(
@@ -514,7 +576,8 @@ function createReleaseSession(root = defaultRoot) {
   };
 }
 
-function verifyReleaseSession(root = defaultRoot, options) {
+function verifyReleaseSession(root = defaultRoot, options = {}) {
+  const { env = process.env, run = command, ...validationOptions } = options;
   const sessionPath = path.join(root, RELEASE_SESSION_RELATIVE_PATH);
   let session;
   try {
@@ -526,10 +589,14 @@ function verifyReleaseSession(root = defaultRoot, options) {
   }
   const validated = validateReleaseSession(
     session,
-    currentReleaseIdentity(root),
-    options,
+    currentReleaseIdentity(root, env, run),
+    validationOptions,
   );
-  const qualityGate = verifyQualityGate(root, options);
+  const qualityGate = verifyQualityGate(root, {
+    env,
+    run,
+    ...validationOptions,
+  });
   const qualityGatePath = path.join(root, QUALITY_GATE_RELATIVE_PATH);
   if (
     qualityGate.scope !== validated.qualityGateScope ||
@@ -572,6 +639,7 @@ export {
   createReleaseSession,
   currentReleaseIdentity,
   isIgnorableReleaseDirtyPath,
+  localCargoConfigSha256,
   porcelainPaths,
   recordSuccessfulQualityGate,
   validateQualityGate,

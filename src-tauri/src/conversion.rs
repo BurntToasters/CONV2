@@ -264,12 +264,12 @@ fn validate_and_claim(payload: &StartConversionQueuePayload) -> Validation {
         .collect();
     let mut state = lock_state();
     if state.active || state.install_reserved {
-        let snapshot = reject_all(
-            &input_paths,
-            "busy",
-            "Another conversion is already in progress",
-            input_paths.len(),
-        );
+        let message = if state.active {
+            "Another conversion is already in progress"
+        } else {
+            "An update is being installed. Try again after CONV2 restarts."
+        };
+        let snapshot = reject_all(&input_paths, "busy", message, input_paths.len());
         return Validation::Reject(snapshot);
     }
     if input_paths.is_empty() {

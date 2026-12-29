@@ -155,6 +155,13 @@ kept for later and is not part of the release matrix. The platform commands
 skip GUI E2E on the signing machine; step 4 and protected CI already proved the
 exact commit with E2E enabled.
 
+Each platform run also writes and signs `build-commit-<platform>.json` beside
+its `SHA256SUMS-<platform>.txt`. The record stores the commit that platform
+actually built from, even when `--skip-check` (`FORCE_UPLOAD=1`) lets the upload
+target a different draft commit. `release:verify:draft` refuses a draft that is
+missing any record or signature, or whose record names another commit or
+platform.
+
 ## 6. Packaged-artifact QA
 
 Install each signed artifact and verify launch, a real conversion, the queue,
@@ -201,7 +208,18 @@ npm run release:verify:draft
 ```
 
 Resolve duplicate drafts, missing signatures, wrong manifest URLs, a missing v1
-update feed, or a wrong target commit. Never override the verifier.
+update feed, a missing or misdirected build-commit record, or a wrong target
+commit. Never override the verifier.
+
+For a published beta whose automatic beta-manifest sync was interrupted, run:
+
+```sh
+npm run release:sync-beta-manifests -- --available
+```
+
+`--available` leaves wholly absent platforms unchanged. Every endpoint of each
+present platform is still required, and a single missing manifest is never
+skipped.
 
 ## 8. Publish, then verify the live feed
 

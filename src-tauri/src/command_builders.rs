@@ -876,6 +876,9 @@ const AVI_X265_PARAMS: &str =
 const OPUS_SAFE_LAYOUTS: &str = "aformat=channel_layouts=mono|stereo|3.0|quad|5.0|5.1|6.1|7.1";
 /// The native AAC encoder rejects height, cube and binaural layouts.
 const AAC_SAFE_LAYOUTS: &str = "aformat=channel_layouts=mono|stereo|2.1|3.0|3.0(back)|4.0|quad|quad(side)|3.1|5.0|5.0(side)|4.1|5.1|5.1(side)|6.0|6.0(front)|hexagonal|6.1|6.1(back)|6.1(front)|7.0|7.0(front)|7.1|7.1(wide)|7.1(wide-side)|octagonal";
+/// FLAC supports at most 8 channels; this also drops height layouts.
+const FLAC_SAFE_LAYOUTS: &str =
+    "aformat=channel_layouts=mono|stereo|3.0|quad|quad(side)|5.0|5.0(side)|5.1|5.1(side)|6.1|7.1";
 
 fn av1_args(
     input: &str,
@@ -1224,13 +1227,18 @@ pub fn build_args(
         Some(PresetTier::Webp(tier)) => webp_args(input, output, tier, context),
         None => match preset.category {
             "remux" => remux_args(input, output, preset.extension, context),
-            "audio" => audio_args(preset, input, output),
+            "audio" => audio_args(preset, input, output, context),
             _ => Vec::new(),
         },
     }
 }
 
-fn audio_args(preset: &Preset, input: &str, output: &str) -> Vec<String> {
+fn audio_args(
+    preset: &Preset,
+    input: &str,
+    output: &str,
+    context: PresetContext<'_>,
+) -> Vec<String> {
     match preset.id {
         "audio-mp3" => [
             "-i",
@@ -1262,20 +1270,20 @@ fn audio_args(preset: &Preset, input: &str, output: &str) -> Vec<String> {
         ]
         .map(str::to_string)
         .to_vec(),
-        _ => [
-            "-i",
-            input,
-            "-vn",
-            "-map_metadata",
-            "0",
-            "-c:a",
-            "flac",
-            "-compression_level",
-            "8",
-            output,
-        ]
-        .map(str::to_string)
-        .to_vec(),
+        _ => {
+            let mut args: Vec<String> = ["-i", input, "-vn", "-map_metadata", "0"]
+                .map(str::to_string)
+                .to_vec();
+            let too_many_channels = context
+                .source_streams
+                .and_then(|streams| streams.audio_channels.as_ref())
+                .is_some_and(|channels| channels.iter().any(|count| *count > 8));
+            if too_many_channels {
+                args.extend(["-af", FLAC_SAFE_LAYOUTS].map(str::to_string));
+            }
+            args.extend(["-c:a", "flac", "-compression_level", "8", output].map(str::to_string));
+            args
+        }
     }
 }
 

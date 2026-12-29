@@ -302,8 +302,7 @@ export function verifyAppBundle(
     path.join(repositoryRoot, "src-tauri", "entitlements.plist"),
   );
   verifySignedEntitlements(appPath, hostEntitlements);
-  // Tauri signs externalBin sidecars with the app's entitlements; the
-  // FFmpeg runtime needs disable-library-validation to load.
+  // Tauri signs externalBin sidecars with the app's entitlements.
   for (const { filePath } of sidecars) {
     verifySignedEntitlements(filePath, hostEntitlements);
     const sidecarTeam = verifyDeveloperIdSignature(

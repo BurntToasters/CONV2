@@ -7,10 +7,11 @@ authors = ["BurntToasters <code@rosie.run>"]
 edition = "2021"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+# Newer Tauri needs GTK 0.19 on Linux, which tauri-plugin-wdio-webdriver does not support yet.
+tauri-build = { version = "=2.7.6", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "=2.12.7", features = [] }
 tokio = { version = "1", features = ["sync", "macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

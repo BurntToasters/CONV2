@@ -7,9 +7,9 @@ name: CI
 #
 # The weekly schedule runs only security and live-feed jobs via scheduled-gate.
 #
-# Real FFmpeg payloads download from FFMPEG_DL_SERVER (repo secret). Without
-# the secret, scripts/ci-ffmpeg.cjs skips the download loudly and the E2E
-# suite runs against the runner's system FFmpeg instead.
+# Hosted runners cannot reach the FFMPEG_DL_SERVER host. Without it,
+# scripts/ci-ffmpeg.cjs warns and skips the download, and the E2E suite runs
+# against the runner's system FFmpeg instead.
 
 on:
   push:
@@ -112,10 +112,7 @@ jobs:
             patchelf \
             xvfb
       - run: npm ci --ignore-scripts
-      - name: Validate the bundled FFmpeg payload
-        env:
-          # Contributor code runs on pull_request; only trusted events see it.
-          FFMPEG_DL_SERVER: ${{ github.event_name != 'pull_request' && secrets.FFMPEG_DL_SERVER || '' }}
+      - name: Prepare bundled FFmpeg payload
         run: node scripts/ci-ffmpeg.cjs
       - name: Strict Cargo license notices
         run: npm run licenses:cargo:strict
@@ -166,10 +163,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: node scripts/npm-audit-signatures.cjs
       - run: npm run test:cov
-      - name: Validate the bundled FFmpeg payload
-        env:
-          # Contributor code runs on pull_request; only trusted events see it.
-          FFMPEG_DL_SERVER: ${{ github.event_name != 'pull_request' && secrets.FFMPEG_DL_SERVER || '' }}
+      - name: Prepare bundled FFmpeg payload
         run: node scripts/ci-ffmpeg.cjs
       - run: npm run prepare:rust-tests
       - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings

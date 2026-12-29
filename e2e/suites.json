@@ -151,6 +151,12 @@
       "allowedSkips": []
     },
     {
+      "name": "avi-options-and-gpu-vendor-guard",
+      "feature": "settings",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
       "name": "ui-failure-modes",
       "feature": "ui",
       "owner": "main",

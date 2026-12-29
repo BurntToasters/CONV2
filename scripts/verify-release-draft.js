@@ -36,7 +36,9 @@ const {
   githubApiRaw,
   assertGitHubCliAuthenticated,
   githubCliEnvironment,
+  fetchWithTimeout,
 } = require("./github-cli.cjs");
+const { gpgToolsFor } = require("./gpg-tools.cjs");
 const { isExplicitTruthy } = require("./release-policy.cjs");
 const {
   assertExpectedRelease,
@@ -359,6 +361,8 @@ function keyIdentifierMatches(identifier, keyId) {
 export function resolveExpectedGpgSigner({
   keyId = process.env.GPG_KEY_ID,
   spawn = spawnSync,
+  gpg,
+  platform = process.platform,
 } = {}) {
   const normalizedKeyId = String(keyId || "")
     .trim()
@@ -371,8 +375,9 @@ export function resolveExpectedGpgSigner({
       "GPG_KEY_ID must identify the trusted release signer; verification fails closed.",
     );
   }
+  const { command } = gpgToolsFor({ spawn, gpg, platform });
   const result = spawn(
-    "gpg",
+    command,
     [
       "--batch",
       "--with-colons",
@@ -427,6 +432,9 @@ export function resolveExpectedGpgSigner({
   return [...matches][0];
 }
 
+// Rejecting status lines win even when VALIDSIG is also present.
+const GPG_REJECTED_STATUSES = ["EXPKEYSIG", "REVKEYSIG", "EXPSIG", "BADSIG"];
+
 export function assertGpgValidSignature({ statusOutput, expectedFingerprint }) {
   const expected = String(expectedFingerprint || "").toUpperCase();
   if (!/^(?:[0-9A-F]{40}|[0-9A-F]{64})$/u.test(expected)) {
@@ -434,9 +442,18 @@ export function assertGpgValidSignature({ statusOutput, expectedFingerprint }) {
       "Expected trusted GPG signer fingerprint is missing or invalid.",
     );
   }
-  const signatures = String(statusOutput || "")
-    .split(/\r?\n/u)
-    .filter((line) => line.startsWith("[GNUPG:] VALIDSIG "));
+  const statusLines = String(statusOutput || "").split(/\r?\n/u);
+  for (const line of statusLines) {
+    const keyword = line.match(/^\[GNUPG:\] (\S+)/u)?.[1];
+    if (GPG_REJECTED_STATUSES.includes(keyword)) {
+      throw new Error(
+        `GPG reported ${keyword} for the detached signature; it is not accepted.`,
+      );
+    }
+  }
+  const signatures = statusLines.filter((line) =>
+    line.startsWith("[GNUPG:] VALIDSIG "),
+  );
   if (signatures.length !== 1) {
     throw new Error(
       "GPG did not report exactly one cryptographically valid detached signature.",
@@ -459,16 +476,19 @@ export function verifyGpgDetachedSignature({
   signedPath,
   expectedFingerprint,
   spawn = spawnSync,
+  gpg,
+  platform = process.platform,
 }) {
+  const { command, toGpg } = gpgToolsFor({ spawn, gpg, platform });
   const result = spawn(
-    "gpg",
+    command,
     [
       "--batch",
       "--no-auto-key-retrieve",
       "--status-fd=1",
       "--verify",
-      signaturePath,
-      signedPath,
+      toGpg(signaturePath),
+      toGpg(signedPath),
     ],
     { encoding: "utf8", timeout: 120_000, maxBuffer: 1024 * 1024 },
   );
@@ -484,16 +504,32 @@ export function verifyGpgDetachedSignature({
   });
 }
 
+// One build record per platform checksum key, written by gpg-sign.js.
+export function requiredDraftBuildCommitNames({
+  requireLinuxAarch64 = false,
+} = {}) {
+  return requiredDraftChecksumNames({ requireLinuxAarch64 })
+    .filter((name) => name.endsWith(".txt"))
+    .map(
+      (name) =>
+        `build-commit-${name.slice("SHA256SUMS-".length, -".txt".length)}.json`,
+    )
+    .sort();
+}
+
 export function requiredDraftAssetNames(options = {}) {
   const requireLinuxAarch64 = Boolean(options.requireLinuxAarch64);
   const installers = requiredDraftInstallerNames({ requireLinuxAarch64 });
   const updaterArchives = requiredDraftUpdaterArchiveNames();
+  const buildCommits = requiredDraftBuildCommitNames({ requireLinuxAarch64 });
   return Array.from(
     new Set([
       ...installers,
       ...updaterArchives,
       ...requiredDraftSidecarNames([...installers, ...updaterArchives]),
       ...requiredDraftChecksumNames({ requireLinuxAarch64 }),
+      ...buildCommits,
+      ...buildCommits.map((name) => `${name}.asc`),
       ...requiredDraftStableManifestNames({ requireLinuxAarch64 }),
       ...requiredDraftBetaManifestNames({ requireLinuxAarch64 }),
       // CONV2 v1 reads these from the newest release (npm run release:legacy-v1-feed).
@@ -503,6 +539,49 @@ export function requiredDraftAssetNames(options = {}) {
       WINDOWS_AUTHENTICODE_SIGNATURE,
     ]),
   ).sort();
+}
+
+export function assertBuildCommitRecords({
+  targetCommitish,
+  records,
+  requireLinuxAarch64 = false,
+}) {
+  if (!/^[0-9a-f]{40}$/i.test(String(targetCommitish || ""))) {
+    throw new Error(
+      "Draft target commit must be a 40-character hexadecimal SHA before build records can be checked.",
+    );
+  }
+  const present = records instanceof Map ? records : new Map(records);
+  const missing = requiredDraftBuildCommitNames({ requireLinuxAarch64 }).filter(
+    (name) => !present.has(name),
+  );
+  if (missing.length > 0) {
+    throw new Error(
+      `Draft is missing build commit record(s): ${missing.join(", ")}.`,
+    );
+  }
+  for (const [name, text] of present) {
+    let record;
+    try {
+      record = JSON.parse(text);
+    } catch (error) {
+      throw new Error(
+        `${name} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    const commit = String(record?.commit || "");
+    if (commit.toLowerCase() !== String(targetCommitish).toLowerCase()) {
+      throw new Error(
+        `${name} records commit ${commit || "(none)"}, not the draft target ${targetCommitish}.`,
+      );
+    }
+    const platform = name.slice("build-commit-".length, -".json".length);
+    if (record?.platform !== platform) {
+      throw new Error(
+        `${name} names platform ${JSON.stringify(record?.platform)}, expected ${platform}.`,
+      );
+    }
+  }
 }
 
 export function assertDraftReleaseShape({
@@ -820,26 +899,33 @@ function githubAuthToken() {
   }).trim();
 }
 
-async function downloadDraftAsset(
+const DRAFT_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+
+export async function downloadDraftAsset(
   repoOwner,
   repoName,
   asset,
   destination,
   token,
+  { timeoutMs = DRAFT_DOWNLOAD_TIMEOUT_MS, fetchImpl } = {},
 ) {
   if (typeof asset?.id !== "number") {
     throw new Error(`Draft asset ${asset?.name || "(unknown)"} has no id.`);
   }
   const url = `https://api.github.com/repos/${repoOwner}/${repoName}/releases/assets/${asset.id}`;
-  const response = await fetch(url, {
-    headers: {
-      Accept: "application/octet-stream",
-      Authorization: `Bearer ${token}`,
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "CONV2-Release",
+  const response = await fetchWithTimeout(
+    url,
+    {
+      headers: {
+        Accept: "application/octet-stream",
+        Authorization: `Bearer ${token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "CONV2-Release",
+      },
+      redirect: "follow",
     },
-    redirect: "follow",
-  });
+    { timeoutMs, ...(fetchImpl ? { fetchImpl } : {}) },
+  );
   if (!response.ok) {
     throw new Error(
       `Download ${asset.name} failed with HTTP ${response.status}.`,
@@ -848,10 +934,15 @@ async function downloadDraftAsset(
   if (!response.body) {
     throw new Error(`Download ${asset.name} returned an empty response body.`);
   }
-  await pipeline(
-    Readable.fromWeb(response.body),
-    fs.createWriteStream(destination, { flags: "wx" }),
-  );
+  try {
+    await pipeline(
+      Readable.fromWeb(response.body),
+      fs.createWriteStream(destination, { flags: "wx" }),
+    );
+  } catch (error) {
+    fs.rmSync(destination, { force: true });
+    throw error;
+  }
   if (fs.statSync(destination).size === 0) {
     throw new Error(`Download ${asset.name} returned an empty file.`);
   }
@@ -862,6 +953,7 @@ async function verifyDraftGpgAndChecksums({
   repoName,
   listedAssets,
   requireLinuxAarch64 = false,
+  targetCommitish,
 }) {
   const expectedFingerprint = resolveExpectedGpgSigner({
     keyId: process.env.GPG_KEY_ID,
@@ -904,12 +996,16 @@ async function verifyDraftGpgAndChecksums({
         ".",
     );
   }
+  const buildCommitNames = requiredDraftBuildCommitNames({
+    requireLinuxAarch64,
+  });
   const expectedSignatureNames = [
     ...requiredDraftSidecarNames(signedNames).filter((name) =>
       name.endsWith(".asc"),
     ),
     WINDOWS_AUTHENTICODE_SIGNATURE,
     ...checksumNames.map((name) => `${name}.asc`),
+    ...buildCommitNames.map((name) => `${name}.asc`),
   ];
   const signatureNames = listedAssets
     .map((asset) => asset?.name)
@@ -998,6 +1094,27 @@ async function verifyDraftGpgAndChecksums({
         expectedFingerprint,
       });
     }
+
+    // Check the same bytes whose GPG signature was just verified.
+    const buildCommitRecords = new Map();
+    for (const name of listedAssets
+      .map((asset) => asset?.name)
+      .filter(
+        (name) =>
+          typeof name === "string" &&
+          /^build-commit-[a-z0-9_-]+\.json$/i.test(name),
+      )
+      .sort()) {
+      buildCommitRecords.set(
+        name,
+        fs.readFileSync(await downloadByName(name), "utf8"),
+      );
+    }
+    assertBuildCommitRecords({
+      targetCommitish,
+      records: buildCommitRecords,
+      requireLinuxAarch64,
+    });
 
     let attestation;
     try {
@@ -1212,6 +1329,7 @@ async function main() {
     repoName,
     listedAssets,
     requireLinuxAarch64,
+    targetCommitish: release.target_commitish,
   });
   writeDraftVerificationProof({
     releaseId: release.id,
