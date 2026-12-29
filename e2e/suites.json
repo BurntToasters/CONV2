@@ -1,0 +1,226 @@
+{
+  "schemaVersion": 1,
+  "selectionBoundary": "existing runner owner; selected groups expand to every scenario owned by selected passes",
+  "groups": [
+    {
+      "id": "startup",
+      "owners": ["main"]
+    },
+    {
+      "id": "conversion",
+      "owners": ["main"]
+    },
+    {
+      "id": "settings",
+      "owners": ["main"]
+    },
+    {
+      "id": "ui",
+      "owners": ["main"]
+    },
+    {
+      "id": "legacy-import",
+      "owners": ["legacy-import"]
+    }
+  ],
+  "owners": {
+    "main": {
+      "id": "main",
+      "kind": "webdriverio",
+      "entrypoint": "e2e/specs/main.spec.js"
+    },
+    "legacy-import": {
+      "id": "legacy-import",
+      "kind": "webdriverio",
+      "entrypoint": "e2e/specs/legacy-import.spec.js"
+    }
+  },
+  "scenarios": [
+    {
+      "name": "startup",
+      "feature": "startup",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "preset-matrix",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "batch-queue",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "cancel-conversion",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "output-naming",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "stale-stage-sweep",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "preset-tier-args",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "audio-copy-presets",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "audio-copy-refusal",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "gpu-fallback",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "gpu-source-formats",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "source-formats",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "remux-camera-sources",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "silent-audio-extract",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "input-types",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "drag-drop",
+      "feature": "ui",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "wizard-theme-resize",
+      "feature": "ui",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "accessibility-surfaces",
+      "feature": "ui",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "settings-patch",
+      "feature": "settings",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "avi-options-and-gpu-vendor-guard",
+      "feature": "settings",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "ui-failure-modes",
+      "feature": "ui",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "accessibility-themes",
+      "feature": "ui",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "ui-screenshots",
+      "feature": "ui",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "reload-guard",
+      "feature": "ui",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "close-settings-flush",
+      "feature": "settings",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "legacy-import/import",
+      "feature": "legacy-import",
+      "owner": "legacy-import",
+      "allowedSkips": []
+    },
+    {
+      "name": "legacy-import/corrupt-settings",
+      "feature": "legacy-import",
+      "owner": "legacy-import",
+      "allowedSkips": []
+    },
+    {
+      "name": "legacy-import/preserve-v2",
+      "feature": "legacy-import",
+      "owner": "legacy-import",
+      "allowedSkips": []
+    },
+    {
+      "name": "legacy-import/v2-settings-win",
+      "feature": "legacy-import",
+      "owner": "legacy-import",
+      "allowedSkips": []
+    }
+  ],
+  "profiles": {
+    "core": {
+      "mainScenarioIds": ["startup", "batch-queue", "cancel-conversion"],
+      "mainMochaTitles": {
+        "startup": "starts with the bundled FFmpeg and every preset",
+        "batch-queue": "runs a mixed batch and reports each file",
+        "cancel-conversion": "cancels a running conversion and removes the partial file"
+      },
+      "completeOwners": ["legacy-import"],
+      "requiredTools": ["ffmpeg", "ffprobe"]
+    }
+  }
+}

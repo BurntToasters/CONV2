@@ -1,258 +1,406 @@
 name: CI
 
-# To save CI minutes, tests run only for pushes to main and beta, never on
-# any other branch. PRs into main run only the stable promotion check.
+# Pull requests prove candidate changes. Pushes prove the exact post-merge tips
+# of release and migration branches. Feature branches run only on PRs.
+# Jobs run tests and smoke builds, not signed release artifacts (never
+# npm run release:*).
+#
+# The weekly schedule runs only security and live-feed jobs via scheduled-gate.
+#
+# Hosted runners cannot reach the FFMPEG_DL_SERVER host. Without it,
+# scripts/ci-ffmpeg.cjs warns and skips the download, and the E2E suite runs
+# against the runner's system FFmpeg instead.
+
 on:
   push:
-    branches: [main, beta]
+    branches: [main, beta, "next-*"]
   pull_request:
-    branches: [main]
+    branches: [main, beta, "next-*"]
+  schedule:
+    # Mondays 07:23 UTC.
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
-# A newer push supersedes the running check, except on main.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
 env:
-  NODE_VERSION: '26.13.0'
-  NPM_VERSION: '12.2.1'
-  # Real FFmpeg payloads are not published for GitHub-hosted runners yet.
-  # ci:prepare-ffmpeg skips the download, and payload tests skip with it.
+  NODE_VERSION: "26.13.0"
+  NPM_VERSION: "12.2.1"
+  CARGO_AUDIT_VERSION: "0.22.2"
 
 jobs:
-  typecheck:
-    name: Lint & Type Check
-    if: github.event_name == 'push'
+  commit-message-policy:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-
-      - name: Upgrade npm
-        run: npm install -g npm@${{ env.NPM_VERSION }}
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Verify synchronized version files
-        run: npm run sync-version && git diff --exit-code
-
-      - name: Check formatting
-        run: npm run format:check
-
-      - name: Comment lint
-        run: npm run lint
-
-      - name: Run TypeScript compiler
-        run: npm run typecheck
-
-      - name: Audit dependencies
-        run: |
-          npm audit --omit=dev --audit-level=high
-          # Dev tooling is not shipped; critical findings still fail CI.
-          npm audit --audit-level=critical
-
-  test:
-    name: Test
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-
-      - name: Upgrade npm
-        run: npm install -g npm@${{ env.NPM_VERSION }}
-
-      - name: Install dependencies
-        run: npm ci
-
-      # Electron 45 downloads lazily; parallel tests would race the download.
-      - name: Install Electron binary
-        run: npm run electron:install
-
-      - name: Prepare FFmpeg payload
-        run: npm run ci:prepare-ffmpeg
-
-      - name: Build and run tests
-        run: npm run tests
-
-      # Authenticode tests skip without osslsigncode, which drops ffmpegIntegrity coverage.
-      - name: Install osslsigncode
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y osslsigncode
-
-      - name: Coverage thresholds
-        run: npm run test:coverage
-
-      - name: Config and syntax checks
-        run: npm run test:checks
-
-  build:
-    name: Build + Package Smoke
-    if: github.event_name == 'push'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
-    env:
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-
-      - name: Upgrade npm
-        run: npm install -g npm@${{ env.NPM_VERSION }}
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Configure Electron sandbox
-        if: runner.os == 'Linux'
-        run: |
-          node node_modules/electron/install.js
-          sudo chown root:root node_modules/electron/dist/chrome-sandbox
-          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
-      - name: Prepare FFmpeg payload for package smoke
-        run: npm run ci:prepare-ffmpeg
-
-      - name: Build
-        run: npm run build
-
-      # Skips until a bundled FFmpeg payload is available on the runner.
-      - name: FFmpeg integration tests
-        run: npm run test:ffmpeg
-
-      - name: Runtime smoke (headless)
-        if: runner.os == 'Linux'
-        run: xvfb-run -a npm run smoke:runtime -- --skip-compile
-
-      - name: Runtime smoke
-        if: runner.os != 'Linux'
-        run: npm run smoke:runtime -- --skip-compile
-
-      - name: Generate license manifest
-        run: npm run licenses
-
-      - name: Package smoke (Linux AppImage)
-        if: runner.os == 'Linux'
-        run: npx electron-builder --linux AppImage --publish never
-
-      - name: Package smoke (Windows NSIS)
-        if: runner.os == 'Windows'
-        run: npx electron-builder --win nsis --publish never
-
-      - name: Package smoke (macOS DMG)
-        if: runner.os == 'macOS'
-        run: npx electron-builder --mac dmg -c.mac.notarize=false --publish never
-
-      - name: Verify packaged app contents
-        run: node build-scripts/verify-package-contents.js release
-
-      - name: Verify packaged FFmpeg
-        run: node build-scripts/verify-packaged-ffmpeg.js release
-
-      - name: Upload package contents report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: package-contents-${{ runner.os }}
-          path: coverage/e2e/package-contents.json
-          if-no-files-found: warn
-
-  e2e:
-    name: E2E (UI + conversion matrix)
-    if: github.event_name == 'push'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-
-      - name: Upgrade npm
-        run: npm install -g npm@${{ env.NPM_VERSION }}
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Configure Electron sandbox
-        if: runner.os == 'Linux'
-        run: |
-          node node_modules/electron/install.js
-          sudo chown root:root node_modules/electron/dist/chrome-sandbox
-          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-
-      # Skips conversion coverage when the runner has no bundled FFmpeg.
-      - name: E2E (headless)
-        if: runner.os == 'Linux'
-        run: xvfb-run -a npm run test:e2e
-
-      - name: E2E
-        if: runner.os != 'Linux'
-        run: npm run test:e2e
-
-      - name: Upload E2E artifacts
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: e2e-${{ runner.os }}
-          path: coverage/e2e/
-          if-no-files-found: warn
-
-  stable-metadata:
-    name: Stable promotion metadata only
-    # A release/* branch promoted to main must remove only the beta suffix and
-    # touch exactly the synchronized release metadata set.
-    if: >-
-      ${{
-        github.event_name == 'pull_request' &&
-        github.base_ref == 'main' &&
-        startsWith(github.head_ref, 'release/')
-      }}
-    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-
-      - name: Enforce stable metadata-only promotion
+      - name: Install latest npm 12
+        run: npm install --global npm@${{ env.NPM_VERSION }} --ignore-scripts --min-release-age=3
+      - name: Enforce Co-authored-by email policy
+        run: node scripts/strip-coauthor-trailers.js --check-range ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
+      - name: Enforce stable metadata-only main PR
+        if: >-
+          ${{
+            github.event.pull_request.base.ref == 'main' &&
+            startsWith(github.head_ref, 'release/')
+          }}
         run: >-
-          node build-scripts/check-stable-metadata-pr.js
+          node scripts/check-stable-metadata-pr.mjs
           ${{ github.event.pull_request.base.sha }}
           ${{ github.event.pull_request.head.sha }}
+      - name: Enforce exact candidate promotion branch
+        if: >-
+          ${{
+            github.event.pull_request.base.ref == 'main' &&
+            startsWith(github.head_ref, 'next-')
+          }}
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ github.head_ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_BASE_REPO: ${{ github.repository }}
+        run: node scripts/check-release-promotion-pr.mjs
+
+  quality-gate:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install latest npm 12
+        run: npm install --global npm@${{ env.NPM_VERSION }} --ignore-scripts --min-release-age=3
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(node scripts/rust-toolchain.mjs)"
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          components: rustfmt, clippy
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            appstream \
+            desktop-file-utils \
+            ffmpeg \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xvfb
+      - run: npm ci --ignore-scripts
+      - name: Prepare bundled FFmpeg payload
+        run: node scripts/ci-ffmpeg.cjs
+      - name: Strict Cargo license notices
+        run: npm run licenses:cargo:strict
+      - name: Quality gate
+        env:
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+        run: npm run test:all
+      - name: Upload E2E evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-ubuntu-24.04
+          path: e2e/artifacts
+          if-no-files-found: warn
+          retention-days: 30
+
+  rust-check:
+    needs: quality-gate
+    if: ${{ success() && github.event_name != 'schedule' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install latest npm 12
+        run: npm install --global npm@${{ env.NPM_VERSION }} --ignore-scripts --min-release-age=3
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(node scripts/rust-toolchain.mjs)"
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          components: clippy
+      - run: npm ci --ignore-scripts
+      - run: node scripts/npm-audit-signatures.cjs
+      - run: npm run test:cov
+      - name: Prepare bundled FFmpeg payload
+        run: node scripts/ci-ffmpeg.cjs
+      - run: npm run prepare:rust-tests
+      - run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets
+      # test:all runs the vendored updater tests on Ubuntu only. Its install
+      # paths differ per OS, so they run here on each host.
+      - name: Vendored updater tests
+        run: cargo test --locked --manifest-path src-tauri/vendor/tauri-plugin-updater/Cargo.toml --lib
+      - name: Install FFmpeg for E2E conversion scenarios
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) choco install ffmpeg --no-progress -y ;;
+            macOS) brew install ffmpeg ;;
+          esac
+      - run: npm run test:e2e
+      - name: Upload E2E evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-${{ matrix.os }}
+          path: e2e/artifacts
+          if-no-files-found: warn
+          retention-days: 30
+
+  updater-manifest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install latest npm 12
+        run: npm install --global npm@${{ env.NPM_VERSION }} --ignore-scripts --min-release-age=3
+      - run: npm run validate:updater
+      # Read-only shape smoke. Exact candidate version is checked after publish
+      # by release:verify:published; requiring it here makes version bumps
+      # circular because build VMs cannot publish until this CI passes.
+      - name: Published updater feed sanity
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        run: npm run validate:updater:live
+
+  # Unsigned compile smoke only: not a release. Signed NSIS/DMG/AppImage stay on
+  # build VMs. FFmpeg is not public, so CI compiles against development stubs.
+  smoke-build:
+    needs: quality-gate
+    if: ${{ success() && github.event_name != 'schedule' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            triple: x86_64-unknown-linux-gnu
+            binary: conv2
+          - os: ubuntu-24.04-arm
+            triple: aarch64-unknown-linux-gnu
+            binary: conv2
+          - os: macos-26
+            triple: aarch64-apple-darwin
+            binary: conv2
+          - os: macos-26-intel
+            triple: x86_64-apple-darwin
+            binary: conv2
+          - os: windows-latest
+            triple: x86_64-pc-windows-msvc
+            binary: conv2.exe
+          - os: windows-11-arm
+            triple: aarch64-pc-windows-msvc
+            binary: conv2.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install latest npm 12
+        run: npm install --global npm@${{ env.NPM_VERSION }} --ignore-scripts --min-release-age=3
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(node scripts/rust-toolchain.mjs)"
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf
+      - run: npm ci --ignore-scripts
+      - run: node scripts/npm-audit-signatures.cjs
+      - run: npm run sync-version
+      - name: Verify synchronized version files are committed
+        run: git diff --exit-code
+      - run: node scripts/prepare-sidecars.js --allow-stub-ffmpeg --target ${{ matrix.triple }}
+      - run: npm run licenses
+      - name: Unsigned tauri build (no bundle)
+        env:
+          CONV2_ALLOW_STUB_SIDECARS: "1"
+        run: npx tauri build --no-bundle
+      - name: Verify the E2E hook is absent from the production bundle
+        shell: bash
+        run: |
+          if grep -rq "__CONV2_E2E__" dist; then
+            echo "The E2E hook leaked into the production bundle." >&2
+            exit 1
+          fi
+      - name: Verify host sidecars and smoke binary
+        shell: bash
+        run: |
+          ext=""
+          case "${{ matrix.triple }}" in *windows*) ext=".exe" ;; esac
+          for sidecar in conv2-ffmpeg conv2-ffprobe; do
+            test -e "src-tauri/binaries/${sidecar}-${{ matrix.triple }}${ext}"
+          done
+          test -e "src-tauri/target/release/${{ matrix.binary }}"
+
+  security-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install latest npm 12
+        run: npm install --global npm@${{ env.NPM_VERSION }} --ignore-scripts --min-release-age=3
+      - name: Read pinned Rust toolchain
+        id: rust-toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(node scripts/rust-toolchain.mjs)"
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      - run: npm ci --ignore-scripts
+      - run: node scripts/npm-audit-signatures.cjs
+      - name: Verify Windows signer input selection with a recording signer
+        run: node scripts/e2e-windows-signing.mjs
+      - name: Verify signing env compatibility and Azure invariance
+        run: node scripts/e2e-signing-env.mjs
+      - name: Check extracted notices against release inputs
+        run: node scripts/e2e-packaged-notices.mjs
+      - name: Verify atomic FFmpeg refresh with fixture sidecars
+        run: npm run test:e2e:ffmpeg-refresh
+      - name: npm audit - production
+        run: npm audit --omit=dev --audit-level=high
+      - name: npm audit - reviewed dev toolchain
+        # Fail only when a moderate-or-higher advisory reaches a non-dev
+        # install node. Proven development-toolchain findings are warnings.
+        run: npm run audit:dev-reviewed
+      - name: RustSec ignore review policy
+        run: npm run check:rustsec-ignore-policy
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version ${{ env.CARGO_AUDIT_VERSION }} --locked
+      - name: cargo audit
+        working-directory: src-tauri
+        run: cargo audit
+      - name: cargo audit (vendored updater)
+        working-directory: src-tauri/vendor/tauri-plugin-updater
+        run: cargo audit
+      - name: Vendored tauri-plugin-updater version and advisory check
+        run: node scripts/check-vendored-updater.mjs
+
+  scheduled-gate:
+    if: ${{ always() && github.event_name == 'schedule' }}
+    needs:
+      - updater-manifest
+      - security-audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require scheduled checks
+        env:
+          UPDATER_MANIFEST: ${{ needs.updater-manifest.result }}
+          SECURITY_AUDIT: ${{ needs.security-audit.result }}
+        run: |
+          set -euo pipefail
+          test "$UPDATER_MANIFEST" = success
+          test "$SECURITY_AUDIT" = success
+
+  ci-gate:
+    if: ${{ always() && github.event_name != 'schedule' }}
+    needs:
+      - commit-message-policy
+      - quality-gate
+      - rust-check
+      - updater-manifest
+      - smoke-build
+      - security-audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every release check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          COMMIT_MESSAGE_POLICY: ${{ needs.commit-message-policy.result }}
+          QUALITY_GATE: ${{ needs.quality-gate.result }}
+          RUST_CHECK: ${{ needs.rust-check.result }}
+          UPDATER_MANIFEST: ${{ needs.updater-manifest.result }}
+          SMOKE_BUILD: ${{ needs.smoke-build.result }}
+          SECURITY_AUDIT: ${{ needs.security-audit.result }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          RELEASE_PROMOTION_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && startsWith(github.head_ref, 'next-') }}
+          STABLE_METADATA_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && startsWith(github.head_ref, 'release/') }}
+        run: |
+          set -euo pipefail
+          test "$UPDATER_MANIFEST" = success
+          test "$SECURITY_AUDIT" = success
+          test "$QUALITY_GATE" = success
+          test "$RUST_CHECK" = success
+          test "$SMOKE_BUILD" = success
+          # Main accepts next-* promotion or tightly scoped stable metadata.
+          test "$PR_BASE_REF" != "main" || test "$RELEASE_PROMOTION_PR" = "true" || test "$STABLE_METADATA_PR" = "true"
+          if [ "$EVENT_NAME" = pull_request ]; then
+            test "$COMMIT_MESSAGE_POLICY" = success
+          else
+            test "$COMMIT_MESSAGE_POLICY" = skipped
+          fi

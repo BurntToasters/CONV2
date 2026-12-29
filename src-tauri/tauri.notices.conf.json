@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "resources": {
+      "../public/licenses.json": "notices/licenses.json",
+      "../public/licenses-cargo.json": "notices/licenses-cargo.json",
+      "../public/licenses-cargo-unresolved.json": "notices/licenses-cargo-unresolved.json",
+      "../public/bundled-licenses.json": "notices/bundled-licenses.json",
+      "../public/ffmpeg-notice.txt": "notices/ffmpeg-notice.txt",
+      "../public/ffmpeg-license.txt": "notices/ffmpeg-license.txt",
+      "../public/ffmpeg-source-offer.txt": "notices/ffmpeg-source-offer.txt",
+      "../public/fonts/OFL.txt": "notices/fonts/OFL.txt"
+    }
+  }
+}
