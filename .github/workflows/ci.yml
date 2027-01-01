@@ -105,12 +105,22 @@ jobs:
           sudo apt-get install -y \
             appstream \
             desktop-file-utils \
-            ffmpeg \
             libwebkit2gtk-4.1-dev \
             libappindicator3-dev \
             librsvg2-dev \
             patchelf \
             xvfb
+      # Apt ffmpeg lacks the scale filter's reset_sar option.
+      - name: Install Homebrew ffmpeg-full
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew=/home/linuxbrew/.linuxbrew/bin/brew
+          "$brew" install ffmpeg-full
+          bin="$("$brew" --prefix ffmpeg-full)/bin"
+          "$bin/ffmpeg" -hide_banner -h filter=scale 2>&1 | grep reset_sar > /dev/null
+          "$bin/ffmpeg" -hide_banner -encoders 2>&1 | grep libwebp_anim > /dev/null
+          echo "$bin" >> "$GITHUB_PATH"
       - run: npm ci --ignore-scripts
       - name: Prepare bundled FFmpeg payload
         run: node scripts/ci-ffmpeg.cjs
@@ -175,9 +185,16 @@ jobs:
       - name: Install FFmpeg for E2E conversion scenarios
         shell: bash
         run: |
+          set -euo pipefail
           case "$RUNNER_OS" in
             Windows) choco install ffmpeg --no-progress -y ;;
-            macOS) brew install ffmpeg ;;
+            macOS)
+              brew install ffmpeg-full
+              bin="$(brew --prefix ffmpeg-full)/bin"
+              "$bin/ffmpeg" -hide_banner -h filter=scale 2>&1 | grep reset_sar > /dev/null
+              "$bin/ffmpeg" -hide_banner -encoders 2>&1 | grep libwebp_anim > /dev/null
+              echo "$bin" >> "$GITHUB_PATH"
+              ;;
           esac
       - run: npm run test:e2e
       - name: Upload E2E evidence
