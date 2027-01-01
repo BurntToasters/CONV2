@@ -16,6 +16,9 @@
 //     sidecar matches by its Authenticode-stripped hash (mirrors
 //     ffmpeg_status.rs); a macOS sidecar signed by the app's Team ID is
 //     checked against authenticated, signature-stripped originals per architecture.
+//  7. Removing a macOS signature leaves the resized __LINKEDIT vmsize behind, so
+//     identical payloads differ. Only that field is ignored; a changed payload
+//     byte, file size or segment still fails, as does a vmsize below its filesize.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -311,6 +314,43 @@ async function authenticodeStrippedSha256Candidates(filePath) {
 }
 
 // ─── macOS codesign ────────────────────────────────────────────────────────
+
+const MACH_MAGIC_64 = 0xfeedfacf;
+const MACH_HEADER_64_BYTES = 32;
+const MACH_LC_SEGMENT_64 = 0x19;
+
+/** SHA-256 of a thin, signature-free Mach-O with the __LINKEDIT vmsize zeroed. */
+function machPayloadSha256(filePath) {
+  const bytes = fs.readFileSync(filePath);
+  if (
+    bytes.length < MACH_HEADER_64_BYTES ||
+    bytes.readUInt32LE(0) !== MACH_MAGIC_64
+  )
+    throw new Error(`${relative(filePath)} is not a thin 64-bit Mach-O.`);
+  const commandsEnd = MACH_HEADER_64_BYTES + bytes.readUInt32LE(20);
+  let found = 0;
+  let at = MACH_HEADER_64_BYTES;
+  for (let index = 0; index < bytes.readUInt32LE(16); index += 1) {
+    const size = at + 8 <= commandsEnd ? bytes.readUInt32LE(at + 4) : 0;
+    if (size < 8 || at + size > commandsEnd || commandsEnd > bytes.length)
+      throw new Error(`${relative(filePath)} has malformed load commands.`);
+    if (
+      bytes.readUInt32LE(at) === MACH_LC_SEGMENT_64 &&
+      size >= 72 &&
+      bytes.toString("latin1", at + 8, at + 24).replace(/\0+$/, "") ===
+        "__LINKEDIT"
+    ) {
+      if (bytes.readBigUInt64LE(at + 32) < bytes.readBigUInt64LE(at + 48))
+        throw new Error(`${relative(filePath)} has a truncated __LINKEDIT.`);
+      bytes.writeBigUInt64LE(0n, at + 32);
+      found += 1;
+    }
+    at += size;
+  }
+  if (found !== 1)
+    throw new Error(`${relative(filePath)} needs exactly one __LINKEDIT.`);
+  return crypto.createHash("sha256").update(bytes).digest("hex");
+}
 
 function runCapture(command, commandArgs) {
   const result = spawnSync(command, commandArgs, { encoding: "utf8" });
@@ -610,7 +650,7 @@ async function verifySidecar(sidecar, manifest, target, onMac, hostTeam) {
               runCapture("/usr/bin/codesign", ["--remove-signature", file]);
             }
           }
-          if ((await sha256File(original)) !== (await sha256File(packaged)))
+          if (machPayloadSha256(original) !== machPayloadSha256(packaged))
             return false;
         }
         return true;
@@ -865,5 +905,6 @@ module.exports = {
   authenticodeStrippedSha256Candidates,
   findBundles,
   findFileByName,
+  machPayloadSha256,
   targetKeyFor,
 };
