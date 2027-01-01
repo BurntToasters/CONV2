@@ -1,12 +1,14 @@
-// Guarded re-sync used by `npm run b` and `npm run r`.
+// Destructive release-VM sync used by `npm run b` and `npm run r`.
+// Discards local edits, untracked files and local commits without asking.
+// Ignored files such as .env, FFmpeg binaries and build output stay.
 //
 // Failure modes, written before the code:
-// - A dirty worktree: refuse before any checkout, reset, or clean.
-// - Untracked files that upstream now tracks: refuse and name them.
-// - Local commits that are not on the remote branch: keep them on a backup branch.
-// - A fetch failure: change nothing.
+// - Edited, staged or untracked files: discard them, never refuse.
+// - Untracked files that the target branch tracks: clean before switching.
+// - Local commits or another branch: move to the remote branch anyway.
+// - A tag moved on the remote: take the remote tag.
+// - A fetch failure or missing remote branch: stop before discarding anything.
 // - An unknown branch: refuse, so a typo cannot sync the wrong ref.
-// - --force: stash tracked and untracked changes instead of refusing.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -21,104 +23,33 @@ function git(args) {
     shell: false,
     windowsHide: true,
   });
-  return {
-    ok: !result.error && result.status === 0,
-    stdout: result.stdout || "",
-    stderr: result.stderr || (result.error ? String(result.error) : ""),
-  };
+  if (result.error || result.status !== 0) {
+    const detail = result.stderr?.trim() || result.error || "git error";
+    throw new Error(`git ${args.join(" ")} failed: ${detail}`);
+  }
 }
 
-function gitOrThrow(args, what) {
-  const result = git(args);
-  if (!result.ok) {
-    throw new Error(`${what} failed: ${result.stderr.trim() || "git error"}`);
+export function parseBranch(argv) {
+  const [branch, ...extra] = argv.slice(2);
+  if (!BRANCHES.has(branch) || extra.length > 0) {
+    throw new Error("Usage: node scripts/sync-branch.js <beta|main>");
   }
-  return result.stdout.trim();
-}
-
-function stamp() {
-  return new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "");
-}
-
-export function parseArgs(argv) {
-  const args = argv.slice(2);
-  const options = { branch: "", force: false };
-  for (const arg of args) {
-    if (arg === "--force" || arg === "-f") {
-      options.force = true;
-    } else if (!options.branch) {
-      options.branch = arg;
-    } else {
-      throw new Error(`Unknown argument: ${arg}`);
-    }
-  }
-  if (!options.branch) {
-    throw new Error("Usage: node scripts/sync-branch.js <beta|main> [--force]");
-  }
-  if (!BRANCHES.has(options.branch)) {
-    throw new Error(`Refusing to sync unknown branch "${options.branch}".`);
-  }
-  return options;
+  return branch;
 }
 
 export function main(argv = process.argv) {
-  const options = parseArgs(argv);
-  const branch = options.branch;
+  const branch = parseBranch(argv);
+  const target = `${REMOTE}/${branch}`;
 
-  if (!git(["rev-parse", "--git-dir"]).ok) {
-    throw new Error("Not inside a git repository.");
-  }
+  git(["fetch", "--prune", "--tags", "--force", REMOTE]);
+  git(["rev-parse", "--verify", "--quiet", `${target}^{commit}`]);
 
-  const dirty = gitOrThrow(
-    ["status", "--porcelain", "--untracked-files=all"],
-    "git status",
-  );
-  if (dirty && !options.force) {
-    throw new Error(
-      `Uncommitted or untracked files would be lost:\n${dirty}\n` +
-        `Commit or stash them, or run "node scripts/sync-branch.js ${branch} --force" to stash them first.`,
-    );
-  }
-
-  const current = git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
-  const currentBranch = current.ok ? current.stdout.trim() : "";
-  if (!git(["fetch", "--prune", "--tags", REMOTE]).ok) {
-    throw new Error(`git fetch ${REMOTE} failed; nothing was changed.`);
-  }
-  const targetRef = `${REMOTE}/${branch}`;
-  if (!git(["rev-parse", "--verify", "--quiet", `${targetRef}^{commit}`]).ok) {
-    throw new Error(`${targetRef} does not exist; nothing was changed.`);
-  }
-
-  if (dirty && options.force) {
-    gitOrThrow(
-      [
-        "stash",
-        "push",
-        "--include-untracked",
-        "--message",
-        `sync-branch ${branch}`,
-      ],
-      "git stash",
-    );
-    console.log("[sync-branch] Stashed local changes (git stash list).");
-  }
-
-  if (currentBranch) {
-    const unique = Number.parseInt(
-      gitOrThrow(["rev-list", "--count", `${targetRef}..HEAD`], "git rev-list"),
-      10,
-    );
-    if (Number.isFinite(unique) && unique > 0) {
-      const backup = `backup/pre-sync-${branch}-${stamp()}`;
-      gitOrThrow(["branch", backup, "HEAD"], "creating backup branch");
-      console.log(`[sync-branch] Kept ${unique} local commit(s) on ${backup}.`);
-    }
-  }
-
-  gitOrThrow(["switch", "-C", branch, targetRef], "git switch");
-  gitOrThrow(["reset", "--hard", targetRef], "git reset");
-  console.log(`[sync-branch] ${branch} now matches ${targetRef}.`);
+  git(["reset", "--hard"]);
+  git(["clean", "-fd"]);
+  git(["switch", "-C", branch, target]);
+  git(["reset", "--hard", target]);
+  git(["clean", "-fd"]);
+  console.log(`[sync-branch] ${branch} now matches ${target}.`);
   return 0;
 }
 
