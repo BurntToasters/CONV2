@@ -222,6 +222,8 @@ struct ActiveCheck {
     mode: CheckMode,
     /// The beta feed already rechecked the stable feed once.
     fallback_used: bool,
+    /// The beta feed answered nothing newer, not merely missing.
+    beta_answered: bool,
     /// The channel moved under this check; its reports are dropped.
     discard: bool,
 }
@@ -530,6 +532,7 @@ impl State {
             generation,
             mode,
             fallback_used: false,
+            beta_answered: false,
             discard: false,
         });
         // v1 kept a downloaded update visible instead of re-notifying.
@@ -559,6 +562,7 @@ impl State {
         }
         let manual = active.mode == CheckMode::Manual;
         let allow_fallback = phase == FeedPhase::Beta && !active.fallback_used;
+        let beta_answered = active.beta_answered;
         match outcome {
             FeedOutcome::ChannelMoved => (FeedDecision::Stale, self.end_check()),
             FeedOutcome::Offered { version, update } => {
@@ -591,20 +595,14 @@ impl State {
                 if allow_fallback {
                     if let Some(active) = self.check.as_mut() {
                         active.fallback_used = true;
+                        active.beta_answered = true;
                     }
                     if self.downloaded.is_none() {
                         self.send(UpdatePhase::Checking, manual, CHECKING_MESSAGE);
                     }
                     return (FeedDecision::FallbackStable, false);
                 }
-                self.offer = None;
-                candidates.offer = None;
-                if let Some(version) = self.downloaded.clone() {
-                    self.send_downloaded(&version);
-                } else {
-                    self.send(UpdatePhase::NotAvailable, manual, LATEST_MESSAGE);
-                }
-                (FeedDecision::Done, self.end_check())
+                self.report_latest(candidates, manual)
             }
             FeedOutcome::MissingFeed(message) => {
                 if allow_fallback {
@@ -615,6 +613,10 @@ impl State {
                         self.send(UpdatePhase::Checking, manual, CHECKING_MESSAGE);
                     }
                     return (FeedDecision::FallbackStable, false);
+                }
+                // The beta feed already said nothing is newer.
+                if beta_answered {
+                    return self.report_latest(candidates, manual);
                 }
                 if let Some(version) = self.downloaded.clone() {
                     self.send_downloaded(&version);
@@ -641,6 +643,18 @@ impl State {
                 (FeedDecision::Done, self.end_check())
             }
         }
+    }
+
+    /// Finish a check that found nothing newer; a downloaded update stays visible.
+    fn report_latest(&mut self, candidates: &mut Candidates, manual: bool) -> (FeedDecision, bool) {
+        self.offer = None;
+        candidates.offer = None;
+        if let Some(version) = self.downloaded.clone() {
+            self.send_downloaded(&version);
+        } else {
+            self.send(UpdatePhase::NotAvailable, manual, LATEST_MESSAGE);
+        }
+        (FeedDecision::Done, self.end_check())
     }
 
     /// v1 'download': needs the offer, single-flight, epoch recorded.
@@ -2058,6 +2072,7 @@ mod tests {
             generation,
             mode: CheckMode::Manual,
             fallback_used: false,
+            beta_answered: false,
             discard: false,
         }
     }
@@ -2203,6 +2218,116 @@ mod tests {
         assert!(state.check.is_none());
         assert_eq!(state.last.phase, UpdatePhase::NotAvailable);
         assert_eq!(state.last.message.as_deref(), Some(LATEST_MESSAGE));
+    }
+
+    #[test]
+    fn beta_nothing_newer_then_missing_stable_feed_reports_latest() {
+        let mut state = State::default();
+        let mut candidates = Candidates::default();
+        state.checks += 1;
+        state.check = Some(active_check(1));
+
+        let (decision, _) =
+            state.report_feed(&mut candidates, 1, FeedPhase::Beta, FeedOutcome::NoneNewer);
+        assert!(matches!(decision, FeedDecision::FallbackStable));
+
+        // Stable answers 404 before 2.0.0 stable; the beta answer stands.
+        let (decision, spawn) = state.report_feed(
+            &mut candidates,
+            1,
+            FeedPhase::Stable,
+            FeedOutcome::MissingFeed("HTTP 404".into()),
+        );
+        assert!(matches!(decision, FeedDecision::Done));
+        assert!(!spawn);
+        assert!(state.check.is_none());
+        assert_eq!(state.last.phase, UpdatePhase::NotAvailable);
+        assert_eq!(state.last.message.as_deref(), Some(LATEST_MESSAGE));
+    }
+
+    #[test]
+    fn missing_feeds_without_a_beta_answer_report_an_error() {
+        // Beta missing, then stable missing.
+        let mut state = State::default();
+        let mut candidates = Candidates::default();
+        state.checks += 1;
+        state.check = Some(active_check(1));
+
+        let (decision, _) = state.report_feed(
+            &mut candidates,
+            1,
+            FeedPhase::Beta,
+            FeedOutcome::MissingFeed("HTTP 404".into()),
+        );
+        assert!(matches!(decision, FeedDecision::FallbackStable));
+        let (decision, _) = state.report_feed(
+            &mut candidates,
+            1,
+            FeedPhase::Stable,
+            FeedOutcome::MissingFeed("HTTP 404".into()),
+        );
+        assert!(matches!(decision, FeedDecision::Done));
+        assert!(state.check.is_none());
+        assert_eq!(state.last.phase, UpdatePhase::Error);
+
+        // Stable-only channel: a missing feed is an error.
+        let mut stable = State::default();
+        stable.checks += 1;
+        stable.check = Some(active_check(1));
+        let (decision, _) = stable.report_feed(
+            &mut candidates,
+            1,
+            FeedPhase::Stable,
+            FeedOutcome::MissingFeed("HTTP 404".into()),
+        );
+        assert!(matches!(decision, FeedDecision::Done));
+        assert_eq!(stable.last.phase, UpdatePhase::Error);
+    }
+
+    #[test]
+    fn beta_nothing_newer_then_failed_stable_feed_reports_an_error() {
+        let mut state = State::default();
+        let mut candidates = Candidates::default();
+        state.checks += 1;
+        state.check = Some(active_check(1));
+
+        let (decision, _) =
+            state.report_feed(&mut candidates, 1, FeedPhase::Beta, FeedOutcome::NoneNewer);
+        assert!(matches!(decision, FeedDecision::FallbackStable));
+        let (decision, _) = state.report_feed(
+            &mut candidates,
+            1,
+            FeedPhase::Stable,
+            FeedOutcome::Failed("network down".into()),
+        );
+        assert!(matches!(decision, FeedDecision::Done));
+        assert_eq!(state.last.phase, UpdatePhase::Error);
+    }
+
+    #[test]
+    fn beta_nothing_newer_keeps_a_downloaded_update_visible() {
+        let mut state = State::default();
+        let mut candidates = Candidates::default();
+        state.downloaded = Some("2.1.0".into());
+        state.checks += 1;
+        state.check = Some(active_check(1));
+
+        let (decision, _) =
+            state.report_feed(&mut candidates, 1, FeedPhase::Beta, FeedOutcome::NoneNewer);
+        assert!(matches!(decision, FeedDecision::FallbackStable));
+        let (decision, _) = state.report_feed(
+            &mut candidates,
+            1,
+            FeedPhase::Stable,
+            FeedOutcome::MissingFeed("HTTP 404".into()),
+        );
+        assert!(matches!(decision, FeedDecision::Done));
+        assert!(state.check.is_none());
+        assert_eq!(state.last.phase, UpdatePhase::Downloaded);
+        assert_eq!(
+            state.last.message.as_deref(),
+            Some("Version 2.1.0 downloaded.")
+        );
     }
 
     #[test]

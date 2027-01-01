@@ -34,10 +34,12 @@ async function waitForAnimationsToSettle() {
           // Ambient effects loop forever; only finite animations must finish.
           document.getAnimations().filter((animation) => {
             const timing = animation.effect?.getComputedTiming();
-            return (
-              Number.isFinite(timing?.endTime) &&
-              animation.playState === "running"
-            );
+            if (!Number.isFinite(timing?.endTime)) return false;
+            // WebKitGTK can leave a transition behind a modal pending forever.
+            if (animation.pending && animation.playState === "running") {
+              animation.finish();
+            }
+            return animation.playState === "running";
           }).length === 0,
       ),
     { timeout: 10_000, timeoutMsg: "CSS animations never settled" },

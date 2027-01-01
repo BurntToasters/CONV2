@@ -301,10 +301,14 @@ fn install_without_flag(staged: &Path, destination: &Path) -> std::io::Result<()
             Ok(())
         }
         Err(error)
-            if matches!(
-                error.raw_os_error(),
-                Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::EPERM | libc::ENOSYS | libc::EINVAL)
-            ) =>
+            // ENOTSUP equals EOPNOTSUPP on Linux only, so they cannot share a pattern.
+            if error.raw_os_error().is_some_and(|code| {
+                code == libc::ENOTSUP
+                    || code == libc::EOPNOTSUPP
+                    || code == libc::EPERM
+                    || code == libc::ENOSYS
+                    || code == libc::EINVAL
+            }) =>
         {
             match std::fs::symlink_metadata(destination) {
                 Ok(_) => Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),

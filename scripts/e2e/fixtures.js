@@ -201,12 +201,12 @@ function addSourceFormatFixtures({ ffmpeg, fixtureDir, add }) {
     ],
     "height-audio",
   );
-  // 9.1.6 has 16 channels, beyond FLAC's 8-channel limit.
+  // 16 channels, beyond FLAC's limit of 8. FFmpeg 6.1 has no 9.1.6 layout.
   runFfmpeg(
     ffmpeg,
     [
       ...lavfi(TEST_VIDEO),
-      ...lavfi("anullsrc=channel_layout=9.1.6:sample_rate=48000"),
+      ...lavfi("anullsrc=channel_layout=hexadecagonal:sample_rate=48000"),
       ...x264,
       "-pix_fmt",
       "yuv420p",
