@@ -28,6 +28,7 @@ const https = require("https");
 const { execFileSync } = require("child_process");
 const {
   REQUIRED_BINARIES,
+  THIRD_PARTY_NOTICE,
   computeSha256,
   getExpectedChecksums,
 } = require("./check-ffmpeg.cjs");
@@ -45,7 +46,7 @@ let allowUnverified = false;
 let noticesDir = null;
 
 const NOTICE_FILES = [
-  "THIRD-PARTY-NOTICES.txt",
+  THIRD_PARTY_NOTICE,
   "DISTRIBUTION.md",
   "COPYING.GPLv2",
 ];
@@ -386,7 +387,10 @@ function extract7z(sevenZipBin, archivePath, destDir) {
 // ─── Verification / installation ─────────────────────────────────────────────
 
 /** Tracked files that live in the destination dirs and must survive a refresh. */
-const PRESERVED_DEST_FILES = new Set(["PLACE_BINARIES_HERE.txt"]);
+const PRESERVED_DEST_FILES = new Set([
+  "PLACE_BINARIES_HERE.txt",
+  THIRD_PARTY_NOTICE,
+]);
 
 /** Locate an extracted binary by name, tolerating a nested archive root.
  * @param {string} rootDir

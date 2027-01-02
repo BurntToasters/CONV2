@@ -56,3 +56,4 @@ Written before `scripts/ffmpeg-source.cjs`. Proof: `npm run test:e2e:ffmpeg-refr
 31. A package lacks a notice or holds different bytes
     (`scripts/verify-packaged-ffmpeg.cjs`).
 32. A missing notice blocks the CI payload setup, as in 24.
+33. A plain download replaces the target folder and drops its committed notice.

@@ -464,13 +464,11 @@ function staleDocuments() {
   const binary = "resources/ffmpeg/linux/x64/ffmpeg";
   const recorded = fs.readFileSync(path.join(space.dir, binary));
   space.write(binary, "corrupt");
-  space.write(
-    "fixtures/ffmpeg_linux_x64.7z",
-    JSON.stringify({
-      ffmpeg: recorded.toString(),
-      ffprobe: "installed resources/ffmpeg/linux/x64/ffprobe",
-    }),
-  );
+  const goodArchive = JSON.stringify({
+    ffmpeg: recorded.toString(),
+    ffprobe: "installed resources/ffmpeg/linux/x64/ffprobe",
+  });
+  space.write("fixtures/ffmpeg_linux_x64.7z", goodArchive);
   const refreshed = space.node("ci-ffmpeg.cjs", ["--target", "linux:x64"]);
   assert.equal(refreshed.status, 0, refreshed.stderr);
   assert.match(space.calls(), /EXTRACT ffmpeg_linux_x64/);
@@ -504,6 +502,15 @@ function staleDocuments() {
   const [x64, arm64] = ["x64", "arm64"].map((arch) =>
     path.join(installed({ platform: "linux", arch }), THIRD_PARTY),
   );
+  const notice = fs.readFileSync(x64, "utf8");
+  space.write(binary, "corrupt");
+  space.write("fixtures/ffmpeg_linux_x64.7z", goodArchive);
+  space.clearCalls();
+  const download = space.node("get-ffmpeg.cjs", ["--target", "linux:x64"]);
+  assert.equal(download.status, 0, download.stderr);
+  assert.match(space.calls(), /EXTRACT ffmpeg_linux_x64/);
+  assert.equal(fs.readFileSync(x64, "utf8"), notice);
+  assert.equal(check().status, 0, "a download keeps the committed notice");
   fs.copyFileSync(arm64, x64);
   assert.match(check().stderr, /linux\/x64\/.* is for another target/);
   report.checks.push(
