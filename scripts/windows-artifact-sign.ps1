@@ -39,7 +39,11 @@ try {
 
   if ($ExpectedSha256) {
     if ([IO.Path]::GetFileName($resolved) -ne 'conv2.exe') { throw "Unexpected finalizer input: $resolved" }
-    $inputHash = (Get-FileHash -LiteralPath $resolved -Algorithm SHA256).Hash
+    # Not Get-FileHash: 5.1 cannot load it when PSModulePath comes from PowerShell 7.
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($resolved)
+    try { $inputHash = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '') }
+    finally { $stream.Dispose(); $sha256.Dispose() }
     if ($inputHash -ne $ExpectedSha256) { throw "Windows signing input digest changed: $resolved" }
   }
   $expectedPublisher = $env:AZURE_ARTIFACT_SIGNING_PUBLISHER.Trim()
