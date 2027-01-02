@@ -10,10 +10,18 @@ const { ROOT, FFMPEG, ARTIFACT_DIR, mkTemp } = require('./helpers.js');
 const electronBinary = require('electron');
 
 /**
- * @param {{ settings?: object, label?: string }} [options] settings are written as the
- *   profile's settings.json before launch; omit to exercise a true first run.
+ * @param {{ settings?: object, label?: string, userDataDir?: string,
+ *   env?: Record<string, string | undefined>, prepare?: (app: object) => Promise<void> }} [options]
+ *   settings are written as the profile's settings.json before launch; omit to exercise a true
+ *   first run. An undefined env value removes the variable. prepare runs before the first window.
  */
-async function launchApp({ settings, label = 'app', userDataDir: reuseDir } = {}) {
+async function launchApp({
+  settings,
+  label = 'app',
+  userDataDir: reuseDir,
+  env: envOverrides = {},
+  prepare,
+} = {}) {
   const userDataDir = reuseDir || mkTemp(`profile-${label}`);
   if (settings) {
     fs.writeFileSync(path.join(userDataDir, 'settings.json'), JSON.stringify(settings));
@@ -24,6 +32,10 @@ async function launchApp({ settings, label = 'app', userDataDir: reuseDir } = {}
   if (FFMPEG) {
     env.CONV2_FFMPEG_PATH = FFMPEG.ffmpeg;
     env.CONV2_FFPROBE_PATH = FFMPEG.ffprobe;
+  }
+  for (const [key, value] of Object.entries(envOverrides)) {
+    if (value === undefined) delete env[key];
+    else env[key] = value;
   }
 
   const app = await electron.launch({
@@ -36,6 +48,12 @@ async function launchApp({ settings, label = 'app', userDataDir: reuseDir } = {}
   const logs = [];
   app.process().stdout?.on('data', (chunk) => logs.push(String(chunk)));
   app.process().stderr?.on('data', (chunk) => logs.push(String(chunk)));
+  try {
+    await prepare?.(app);
+  } catch (error) {
+    app.process().kill();
+    throw error;
+  }
   const window = await app.firstWindow();
   const pageErrors = [];
   window.on('pageerror', (error) => pageErrors.push(String(error)));

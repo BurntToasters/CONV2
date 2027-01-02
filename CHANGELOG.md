@@ -20,6 +20,7 @@
 - **NEW - Animated WebP:** Added four animated WebP presets (`Best Quality`, `Quality`, `Balanced`, `Best Compression`), with their own tuning tab in advanced format settings for frame rate, max size, quality, and loop mode.
 - **NEW - Linux GPU Encoding:** Intel and AMD GPUs on Linux now encode through VAAPI instead of falling back to CPU. This needs the VA driver for your GPU (`intel-media-va-driver` or `mesa-va-drivers`) and `libva2`.
 - **NEW - Qualcomm GPU Encoding:** Added Qualcomm Media Foundation hardware encoding on Windows on Arm (Snapdragon). Output is 8-bit, so HDR sources are tone-mapped to SDR.
+- **NEW - Upgrade to CONV2 2:** CONV2 now offers a guided upgrade once CONV2 2 has a release for your system, after an update check, or from `Help > Upgrade to CONV2 2…` on macOS and Linux. It downloads nothing by itself and needs macOS 15 or later on a Mac.
 - **UI:** GPU encoders are now checked per codec on your system, and CONV2 falls back to CPU and tells you when one is missing or fails to start.
 - **UI:** GIF and WebP presets no longer upscale small sources or duplicate frames. The frame rate is capped at the source's rate and the size only shrinks.
 - **UI:** The GIF frame rate is now capped at `50` fps, since browsers misplay GIF frames above that.
