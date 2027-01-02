@@ -12,13 +12,9 @@ source "$SCRIPT_DIR/keychain-security.sh"
 KEYCHAIN_PATH="${KEYCHAIN_PATH:-$HOME/Library/Keychains/login.keychain-db}"
 DOTENV_FILE="${DOTENV_FILE:-.env}"
 
-if [[ -z "${KEYCHAIN_PASSWORD:-}" && -n "${SSH_USER_PWD:-}" ]]; then
-  KEYCHAIN_PASSWORD="${SSH_USER_PWD}"
-fi
-
-if [[ -z "${KEYCHAIN_PASSWORD:-}" && -f "$DOTENV_FILE" ]]; then
-  DOTENV_SSH_USER_PWD="$(awk -F= '
-    /^[[:space:]]*SSH_USER_PWD[[:space:]]*=/ {
+read_dotenv_var() {
+  awk -v key="$1" '
+    $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
       val=substr($0, index($0, "=") + 1)
       sub(/\r$/, "", val)
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
@@ -27,9 +23,18 @@ if [[ -z "${KEYCHAIN_PASSWORD:-}" && -f "$DOTENV_FILE" ]]; then
       }
       print val
     }
-  ' "$DOTENV_FILE" | tail -n 1)"
-  if [[ -n "$DOTENV_SSH_USER_PWD" ]]; then
-    KEYCHAIN_PASSWORD="$DOTENV_SSH_USER_PWD"
+  ' "$DOTENV_FILE" | tail -n 1
+}
+
+if [[ -z "${KEYCHAIN_PASSWORD:-}" && -n "${SSH_USER_PWD:-}" ]]; then
+  KEYCHAIN_PASSWORD="${SSH_USER_PWD}"
+fi
+
+if [[ -z "${KEYCHAIN_PASSWORD:-}" && -f "$DOTENV_FILE" ]]; then
+  # CONV2 2 release VMs use the name KEYCHAIN_PASSWORD.
+  KEYCHAIN_PASSWORD="$(read_dotenv_var KEYCHAIN_PASSWORD)"
+  if [[ -z "$KEYCHAIN_PASSWORD" ]]; then
+    KEYCHAIN_PASSWORD="$(read_dotenv_var SSH_USER_PWD)"
   fi
 fi
 
@@ -53,7 +58,7 @@ export KEYCHAIN_PASSWORD
 
 # A locked keychain here means codesign prompts mid-release, so stop instead.
 if ! security_with_password unlock-keychain "$KEYCHAIN_PATH" >/dev/null; then
-  echo "Could not unlock $KEYCHAIN_PATH. Check SSH_USER_PWD in $DOTENV_FILE."
+  echo "Could not unlock $KEYCHAIN_PATH. Check KEYCHAIN_PASSWORD or SSH_USER_PWD in $DOTENV_FILE."
   exit 1
 fi
 
