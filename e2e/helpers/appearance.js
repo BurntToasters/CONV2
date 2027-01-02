@@ -70,17 +70,19 @@ const readPalette = () =>
       "--intent-size",
       "--intent-default",
     ];
-    const probe = document.createElement("span");
-    document.body.append(probe);
+    // WebKit on macOS 26 keeps the first color when one element is reused.
     const resolve = (name) => {
+      const probe = document.createElement("span");
       probe.style.color = `var(${name})`;
-      return [name, getComputedStyle(probe).color];
+      document.body.append(probe);
+      const { color } = getComputedStyle(probe);
+      probe.remove();
+      return [name, color];
     };
     const palette = {
       text: Object.fromEntries(TEXT.map(resolve)),
       all: [...TEXT, ...OTHER].map((name) => resolve(name)[1]),
     };
-    probe.remove();
     return palette;
   });
 
@@ -130,6 +132,11 @@ async function assertThemeColors(theme, previous) {
       Object.values(previous.text),
       current.all,
     ),
+  );
+  assert.notEqual(
+    current.text["--text-primary"],
+    current.text["--text-muted"],
+    `the ${theme} palette was not resolved: ${JSON.stringify(current.text)}`,
   );
   for (const [index, [selector, variable]] of probes.entries()) {
     assert.equal(
