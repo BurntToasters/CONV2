@@ -3,11 +3,11 @@
     "binaries": {
       "ffmpeg": {
         "path": "resources/ffmpeg/win/x64/ffmpeg.exe",
-        "sha256": "4edb84e9d37646801584944369e7bac0b3c8b7bac562027cac2905776d5ecb10"
+        "sha256": "abeea4a8e99391ad48fb191ec920bf62760281c0c3d2b2117a6eecf22b0807ed"
       },
       "ffprobe": {
         "path": "resources/ffmpeg/win/x64/ffprobe.exe",
-        "sha256": "c58b35971c70accad4f4e0b1d707d0c349ca692669074c9e008a5daac4c4d623"
+        "sha256": "2ac46d69e6f39e89cd046872ecefa27b8f5c426b469af383241f995e64a68408"
       }
     }
   },
@@ -15,11 +15,11 @@
     "binaries": {
       "ffmpeg": {
         "path": "resources/ffmpeg/win/arm64/ffmpeg.exe",
-        "sha256": "37becea9832b4071b519f840592ee2837edc61ab318d826e317270ead8c7569f"
+        "sha256": "598e8fbd79fac04b576303af76bce8093ad0a747a2adc05a4a20bbc7520c4b7a"
       },
       "ffprobe": {
         "path": "resources/ffmpeg/win/arm64/ffprobe.exe",
-        "sha256": "89440763c42afa29435c9f59c76182d945e7a15f8f19476a7dfeec13470df567"
+        "sha256": "574ada066f781e0de997fca489ca96cb4d8105663feb19211255110b5754db9f"
       }
     }
   },
@@ -27,11 +27,11 @@
     "binaries": {
       "ffmpeg": {
         "path": "resources/ffmpeg/mac/x64/ffmpeg",
-        "sha256": "c9be80f471c7cf1d83f1aae698f7e0f109756dc779959d88789f888587196e98"
+        "sha256": "79dfeee49425e28fa85acb04616bece729140327a97e407e606919a4fa2cfbef"
       },
       "ffprobe": {
         "path": "resources/ffmpeg/mac/x64/ffprobe",
-        "sha256": "6d833cf8cc3d6e0a3055c88336aa9487eb1adc9c3e3904cbfcb17f1dc06efa5a"
+        "sha256": "a40d1e8cd284f89b987461c4f2b7954b53ca0ca3a075b6f748f75ae2d7332c2a"
       }
     }
   },
@@ -39,11 +39,11 @@
     "binaries": {
       "ffmpeg": {
         "path": "resources/ffmpeg/mac/arm64/ffmpeg",
-        "sha256": "a220a449b3ed660194a8d5804b44cdc06106bf45d90710e53c6c993b18f569c0"
+        "sha256": "279d5405dba733ca8cba1b462306575ebe52dfce2a43c8352bf5e4dbabb68abb"
       },
       "ffprobe": {
         "path": "resources/ffmpeg/mac/arm64/ffprobe",
-        "sha256": "d15c94c3801b95be89a2bd19293adf2940cd9d5491dda9342cd174737a888e83"
+        "sha256": "a539c2f97486c71de38a3a3b0498817c86670ea84b0ff608eefef72c68e52e97"
       }
     }
   },
@@ -51,11 +51,11 @@
     "binaries": {
       "ffmpeg": {
         "path": "resources/ffmpeg/linux/x64/ffmpeg",
-        "sha256": "7b5bbb15b1fd3a6fefb4cc1391b588b26c121bfc8818ae3e1f39124d85d7f5be"
+        "sha256": "c3ba2257db3087c0b9d22dec20f62c322d24a645d7ad5bd909c0d3641365836f"
       },
       "ffprobe": {
         "path": "resources/ffmpeg/linux/x64/ffprobe",
-        "sha256": "26ab69b1a3225f363def4874c3e02e06b7a06da5ae876a63fa7592c0830d9c24"
+        "sha256": "979169754513f3e9a81fd70fa28a8c5ef8ac25ec9b0d653b6ceaf5dc0f08ca6b"
       }
     }
   },
@@ -63,11 +63,11 @@
     "binaries": {
       "ffmpeg": {
         "path": "resources/ffmpeg/linux/arm64/ffmpeg",
-        "sha256": "23c2783da9336b89cedce0d8be695d59f36a338989b5cc34734eac280780f198"
+        "sha256": "5200a707a809e7276b263d057850ccc511f8b06177b53589c0c3796b0804d9b2"
       },
       "ffprobe": {
         "path": "resources/ffmpeg/linux/arm64/ffprobe",
-        "sha256": "70e190f7766f115a7bf423a62011b5082152fcc34e6b14fc8502c4da03b119ee"
+        "sha256": "bec46a86066b3e3b473e9cdf4c9a3400ae8312eb539bf253c6177c85f7f5c53f"
       }
     }
   }

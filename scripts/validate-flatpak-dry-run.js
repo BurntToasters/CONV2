@@ -137,6 +137,8 @@ if (fs.existsSync(manifest)) {
     ["NOTICE.txt", "NOTICE.txt"],
     ["ffmpeg_license.txt", "LICENSE.txt"],
     ["SOURCE_OFFER.txt", "SOURCE_OFFER.txt"],
+    ["linux/x64/THIRD-PARTY-NOTICES.txt", "THIRD-PARTY-NOTICES-x64.txt"],
+    ["linux/arm64/THIRD-PARTY-NOTICES.txt", "THIRD-PARTY-NOTICES-arm64.txt"],
     ["checksums.json", "checksums.json"],
   ]) {
     const install = `install -Dm644 resources/ffmpeg/${source} /app/lib/CONV2/ffmpeg/${destination}`;

@@ -91,11 +91,6 @@ pub fn bundled_sidecar_path(name: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
-#[allow(dead_code)] // Bundled-only helper; probes use `effective_tools`.
-pub fn bundled_ffprobe() -> PathBuf {
-    bundled_sidecar_path(FFPROBE_SIDECAR)
-}
-
 /// Resolve a media tool from the inherited PATH first, then from the extra
 /// locations used for GUI-launched processes. Returning a canonical path pins
 /// one binary so later PATH changes cannot swap it mid-session.

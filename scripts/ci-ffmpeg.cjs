@@ -1,111 +1,57 @@
-// CI package-smoke helper. Release VMs remain responsible for release scripts;
-// this only makes CI validate real bundled FFmpeg payloads when the download
-// server secret is configured.
+// CI package-smoke helper: provision the host's pinned FFmpeg payload so jobs
+// test the real bundled binaries. Release VMs use the release scripts instead.
 const { execFileSync } = require("node:child_process");
+const path = require("node:path");
+const { parseTarget } = require("./check-ffmpeg.cjs");
+const { targetIsPresent } = require("./get-ffmpeg.cjs");
 
-const TRUSTED_RELEASE_REFS = new Set(["refs/heads/main", "refs/heads/beta"]);
-// Release-candidate branches (next-1.6.0, next-1.7.0, ...) are first-party and
-// have access to the download secret, so they get the same real-payload rigor.
-const TRUSTED_RELEASE_REF_PATTERNS = [/^refs\/heads\/next-[\w.-]+$/];
+const projectRoot = path.resolve(__dirname, "..");
 
-function isTrustedReleaseRef(ref) {
-  if (!ref) {
-    return false;
+/** The universal macOS sidecar needs both architectures. */
+function hostTargets(platform = process.platform, arch = process.arch) {
+  if (platform === "darwin") return ["mac:x64", "mac:arm64"];
+  const os = platform === "win32" ? "win" : "linux";
+  return [`${os}:${arch === "arm64" ? "arm64" : "x64"}`];
+}
+
+function requestedTargets(args) {
+  if (args.length === 0) return hostTargets();
+  const targets = [];
+  for (let i = 0; i < args.length; i += 2) {
+    if (args[i] !== "--target" || !parseTarget(args[i + 1] || "")) {
+      throw new Error("Usage: ci-ffmpeg.cjs [--target <platform:arch>]...");
+    }
+    targets.push(args[i + 1]);
   }
-  return (
-    TRUSTED_RELEASE_REFS.has(ref) ||
-    TRUSTED_RELEASE_REF_PATTERNS.some((rx) => rx.test(ref))
-  );
+  return targets;
 }
 
-function requiresRealPayload(env = process.env) {
-  if (env.REQUIRE_FFMPEG_PAYLOAD === "1") {
-    return true;
-  }
-  return (
-    env.GITHUB_EVENT_NAME === "push" &&
-    isTrustedReleaseRef(env.GITHUB_REF || "")
-  );
+// Checksums only: stale version text must not block payload setup.
+function payloadValid(targets) {
+  return targets.every((target) => targetIsPresent(parseTarget(target)));
 }
 
-function commandRequiresShell(command, platform = process.platform) {
-  return platform === "win32" && /\.cmd$/iu.test(command);
-}
-
-function currentPayloadTarget(
-  platform = process.platform,
-  arch = process.arch,
-) {
-  const os =
-    platform === "win32" ? "win" : platform === "darwin" ? "mac" : "linux";
-  const normalizedArch = arch === "arm64" ? "arm64" : "x64";
-  return `${os}:${normalizedArch}`;
-}
-
-function bundledPayloadPresent(env = process.env) {
-  try {
-    execFileSync(
-      process.execPath,
-      [
-        "scripts/check-ffmpeg.cjs",
-        "--target",
-        currentPayloadTarget(),
-        "--require-checksums",
-      ],
-      { stdio: "pipe", env },
-    );
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function run(env = process.env) {
-  if (bundledPayloadPresent(env)) {
+function run(args = process.argv.slice(2)) {
+  const targets = requestedTargets(args);
+  if (payloadValid(targets)) {
     console.log(
       "[ci-ffmpeg] bundled payload already present; skipping download.",
     );
     return;
   }
 
-  if (!env.FFMPEG_DL_SERVER?.trim()) {
-    if (env.REQUIRE_FFMPEG_PAYLOAD === "1") {
-      throw new Error(
-        "FFMPEG_DL_SERVER is required for package smoke on trusted main/beta/next-* pushes.",
-      );
-    }
-    // No public binary host yet, so payload tests skip instead of failing CI.
-    console.warn(
-      "[ci-ffmpeg] FFMPEG_DL_SERVER is not configured; skipping the bundled FFmpeg download.",
-    );
-    return;
-  }
-
-  const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
-  const platform =
-    process.platform === "win32"
-      ? "win"
-      : process.platform === "darwin"
-        ? "mac"
-        : "linux";
-
-  execFileSync(npmCommand, ["run", "get:ffmpeg"], {
-    stdio: "inherit",
-    env,
-    shell: commandRequiresShell(npmCommand),
-  });
   execFileSync(
     process.execPath,
     [
-      "scripts/check-ffmpeg.cjs",
-      "--target",
-      `${platform}:x64`,
-      "--target",
-      `${platform}:arm64`,
-      "--require-checksums",
+      "scripts/get-ffmpeg.cjs",
+      ...targets.flatMap((target) => ["--target", target]),
     ],
-    { stdio: "inherit", env },
+    { cwd: projectRoot, stdio: "inherit" },
   );
+  if (!payloadValid(targets)) {
+    throw new Error(`Payload verification failed for ${targets.join(", ")}`);
+  }
+  console.log(`[ci-ffmpeg] verified ${targets.join(", ")}.`);
 }
 
 if (require.main === module) {
@@ -119,11 +65,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = {
-  bundledPayloadPresent,
-  commandRequiresShell,
-  currentPayloadTarget,
-  isTrustedReleaseRef,
-  requiresRealPayload,
-  run,
-};
+module.exports = { hostTargets, requestedTargets, run };

@@ -1,0 +1,3 @@
+# Pinned FFmpeg. To update: edit this file, then run npm run get:ffmpeg:update
+version=9.1
+url=https://github.com/BurntToasters/ffmpeg_osx-builder

@@ -47,7 +47,7 @@ export function v1Files({ outputDirectory }) {
       setupWizardCompleted: true,
       recentPresetIds: ["h264-fast"],
     },
-    windowState: { width: 1111, height: 777, isMaximized: false },
+    windowState: { width: 901, height: 611, isMaximized: false },
     gpuProbeCache: { version: 1, entries: {} },
   };
 }

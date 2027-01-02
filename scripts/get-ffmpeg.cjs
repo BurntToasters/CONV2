@@ -4,12 +4,11 @@
 /**
  * get-ffmpeg.cjs
  *
- * Downloads ffmpeg/ffprobe binaries from the internal server defined by
- * FFMPEG_DL_SERVER in .env, extracts them to a staging directory, verifies them
- * against resources/ffmpeg/checksums.json, and only then installs them into
- * resources/ffmpeg/. A failed verification leaves the existing binaries intact.
- *
- * FFMPEG_DL_SERVER comes from .env via `dotenv -e .env --` (see package.json).
+ * Downloads the ffmpeg/ffprobe release pinned in .ffmpegrc, extracts it to a
+ * staging directory, verifies it against resources/ffmpeg/checksums.json, and
+ * only then installs it into resources/ffmpeg/. A failed verification leaves
+ * the existing binaries intact. New versions (--allow-unverified) also match
+ * each archive against the release's build report before extraction.
  *
  * Usage:
  *   node scripts/get-ffmpeg.cjs               # current OS (x64 and arm64)
@@ -17,6 +16,7 @@
  *   node scripts/get-ffmpeg.cjs --missing-only # only targets whose binaries are absent
  *   node scripts/get-ffmpeg.cjs --target mac:arm64 --target win:x64
  *   node scripts/get-ffmpeg.cjs --all --allow-unverified   # new FFmpeg version
+ *   node scripts/get-ffmpeg.cjs --all --keep-notices <dir> # save license texts
  *
  * Requires: 7z or 7zz installed and on PATH
  */
@@ -31,9 +31,24 @@ const {
   computeSha256,
   getExpectedChecksums,
 } = require("./check-ffmpeg.cjs");
+const {
+  REPORT_NAME,
+  loadFfmpegSource,
+  notFoundHint,
+  parseBuildReport,
+} = require("./ffmpeg-source.cjs");
 
 /** Set by --allow-unverified: permits installing a payload with no recorded hashes. */
 let allowUnverified = false;
+
+/** Set by --keep-notices: where each archive's license texts are copied. */
+let noticesDir = null;
+
+const NOTICE_FILES = [
+  "THIRD-PARTY-NOTICES.txt",
+  "DISTRIBUTION.md",
+  "COPYING.GPLv2",
+];
 
 const projectRoot = path.resolve(__dirname, "..");
 
@@ -94,7 +109,7 @@ function normalizeArch(value) {
 
 function usage() {
   console.error(
-    "Usage: node scripts/get-ffmpeg.cjs [--all] [--missing-only] [--target <platform:arch>]... [--allow-unverified]\n" +
+    "Usage: node scripts/get-ffmpeg.cjs [--all] [--missing-only] [--target <platform:arch>]... [--allow-unverified] [--keep-notices <dir>]\n" +
       "  Platforms: win, mac, linux\n" +
       "  Architectures: x64, arm64\n" +
       "  Default: current OS (x64 and arm64)\n" +
@@ -103,8 +118,9 @@ function usage() {
       "  resources/ffmpeg/checksums.json before being installed.\n" +
       "  --missing-only skips targets whose binaries are already present.\n" +
       "  --allow-unverified permits a payload with no recorded hashes (new versions).\n" +
+      "  --keep-notices copies each archive's license texts into <dir>.\n" +
       "\n" +
-      "  Requires FFMPEG_DL_SERVER to be set in .env",
+      "  The version and download location are set in .ffmpegrc.",
   );
   process.exit(1);
 }
@@ -124,6 +140,13 @@ function parseArgs(args) {
     }
     if (arg === "--allow-unverified") {
       allowUnverified = true;
+      continue;
+    }
+    if (arg === "--keep-notices") {
+      const value = args[i + 1];
+      if (!value) usage();
+      noticesDir = path.resolve(value);
+      i++;
       continue;
     }
     if (arg === "--target") {
@@ -188,7 +211,6 @@ const DOWNLOAD_TIMEOUT_MS = 120_000;
  * @returns {Promise<void>}
  */
 function download(url, destPath) {
-  // Log the payload name only: the request URL is secret-derived.
   const payloadName = path.basename(destPath);
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -199,15 +221,10 @@ function download(url, destPath) {
       fs.rm(destPath, { force: true }, () => reject(error));
     };
 
-    // Never surface request URLs or raw Node messages: they can carry the
-    // secret-derived server base.
-    const requestFailure = (err) => {
-      const code =
-        typeof err?.code === "string" && /^[A-Z0-9_]+$/u.test(err.code)
-          ? ` (${err.code})`
-          : "";
-      return new Error(`Download request failed for ${payloadName}${code}`);
-    };
+    const requestFailure = (err) =>
+      new Error(
+        `Download request failed for ${payloadName}: ${err?.message || err}`,
+      );
 
     /** @param {string} requestUrl @param {number} redirectCount */
     function doRequest(requestUrl, redirectCount) {
@@ -270,7 +287,8 @@ function download(url, destPath) {
 
             if (res.statusCode !== 200) {
               res.resume();
-              fail(new Error(`HTTP ${res.statusCode} for ${payloadName}`));
+              const error = new Error(`HTTP ${res.statusCode} for ${url}`);
+              fail(Object.assign(error, { statusCode: res.statusCode }));
               return;
             }
 
@@ -308,8 +326,8 @@ function download(url, destPath) {
             res.pipe(file);
           },
         );
-      } catch {
-        fail(new Error(`Download request failed for ${payloadName}`));
+      } catch (err) {
+        fail(requestFailure(err));
         return;
       }
 
@@ -532,6 +550,38 @@ function targetIsPresent({ platform, arch }) {
   });
 }
 
+// ─── Source checks ───────────────────────────────────────────────────────────
+
+/** @param {unknown} error @param {ReturnType<typeof loadFfmpegSource>} source */
+function describe(error, source) {
+  const message = error instanceof Error ? error.message : String(error);
+  const missing = /** @type {any} */ (error)?.statusCode === 404;
+  const hint = missing ? notFoundHint(source) : "";
+  return hint ? `${message}\n  ${hint}` : message;
+}
+
+/** @param {ReturnType<typeof loadFfmpegSource>} source */
+async function fetchBuildReport(source) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "conv2-ffmpeg-"));
+  try {
+    const file = path.join(directory, REPORT_NAME);
+    await download(/** @type {string} */ (source.reportUrl), file);
+    return parseBuildReport(fs.readFileSync(file, "utf8"), source.version);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** @param {string} stagingDir @param {string} destDir */
+function keepNotices(stagingDir, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const name of NOTICE_FILES) {
+    const file = findExtractedFile(stagingDir, name);
+    if (file) fs.copyFileSync(file, path.join(destDir, name));
+    else console.warn(`  ! Archive has no ${name}`);
+  }
+}
+
 // ─── Main ────────────────────────────────────────────────────────────────────
 
 async function main() {
@@ -558,26 +608,7 @@ async function main() {
     }
   }
 
-  // Validate FFMPEG_DL_SERVER
-  const serverBase = process.env.FFMPEG_DL_SERVER;
-  if (!serverBase) {
-    console.error("\nError: FFMPEG_DL_SERVER is not set.");
-    console.error("Add it to your .env file:");
-    console.error("  FFMPEG_DL_SERVER=<payload server base URL>");
-    process.exit(1);
-  }
-  let parsedServerBase;
-  try {
-    parsedServerBase = new URL(serverBase);
-  } catch {
-    console.error("\nError: FFMPEG_DL_SERVER is not a valid URL.");
-    process.exit(1);
-  }
-  if (parsedServerBase.protocol !== "https:") {
-    console.error("\nError: FFMPEG_DL_SERVER must use HTTPS.");
-    process.exit(1);
-  }
-  const base = serverBase.replace(/\/$/, ""); // strip trailing slash
+  const source = loadFfmpegSource(projectRoot);
 
   // Validate 7z
   const sevenZipBin = find7z();
@@ -590,14 +621,32 @@ async function main() {
     process.exit(1);
   }
 
+  console.log(`\nFFmpeg ${source.version} from ${source.url}`);
   console.log(
-    `\nDownloading ffmpeg binaries for: ${targets.map((t) => `${t.platform}:${t.arch}`).join(", ")}\n`,
+    `Downloading ffmpeg binaries for: ${targets.map((t) => `${t.platform}:${t.arch}`).join(", ")}\n`,
   );
+
+  // A new version has no recorded hashes yet: check archives against the report.
+  let archiveHashes = null;
+  if (allowUnverified) {
+    if (source.reportUrl) {
+      try {
+        archiveHashes = await fetchBuildReport(source);
+      } catch (err) {
+        console.error(`\nBuild report check failed: ${describe(err, source)}`);
+        process.exit(1);
+      }
+    } else {
+      console.warn(
+        "  ! This source has no build report: archives are NOT checked against one.",
+      );
+    }
+  }
 
   for (const { platform, arch } of targets) {
     const urlSegment = PLATFORM_URL_SEGMENT[platform];
     const filename = `ffmpeg_${urlSegment}_${arch}.7z`;
-    const url = `${base}/${filename}`;
+    const url = source.archiveUrl(filename);
 
     const destDir = path.join(
       projectRoot,
@@ -628,12 +677,28 @@ async function main() {
     try {
       await download(url, tmpFile);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error(`\n[${platform}:${arch}] Download failed: ${msg}`);
+      console.error(
+        `\n[${platform}:${arch}] Download failed: ${describe(err, source)}`,
+      );
       cleanup();
       process.exit(1);
     }
     console.log(`[${platform}:${arch}] Download complete.`);
+
+    if (archiveHashes) {
+      const expected = archiveHashes.get(filename);
+      const actual = computeSha256(tmpFile);
+      if (actual !== expected) {
+        console.error(
+          `\n[${platform}:${arch}] Archive does not match ${REPORT_NAME}: ${filename}\n` +
+            `  expected: ${expected ?? "(not listed)"}\n` +
+            `  actual:   ${actual}`,
+        );
+        cleanup();
+        process.exit(1);
+      }
+      console.log(`[${platform}:${arch}] Archive matches the build report.`);
+    }
 
     // Extract into a staging dir first: nothing reaches resources/ffmpeg until
     // the payload has been checked against the tracked checksum manifest.
@@ -659,8 +724,17 @@ async function main() {
       console.error(
         `[${platform}:${arch}] resources/ffmpeg/${platform}/${arch}/ left untouched.`,
       );
+      if (!allowUnverified) {
+        console.error(
+          "  If .ffmpegrc pins a new version, run: npm run get:ffmpeg:update",
+        );
+      }
       cleanup();
       process.exit(1);
+    }
+
+    if (noticesDir) {
+      keepNotices(stagingDir, path.join(noticesDir, `${platform}-${arch}`));
     }
 
     console.log(
@@ -687,10 +761,7 @@ async function main() {
 
 if (require.main === module) {
   main().catch((err) => {
-    console.error(
-      "\nUnexpected error:",
-      err instanceof Error ? err.message : String(err),
-    );
+    console.error("\nError:", err instanceof Error ? err.message : String(err));
     process.exit(1);
   });
 }

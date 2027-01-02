@@ -7,9 +7,9 @@ name: CI
 #
 # The weekly schedule runs only security and live-feed jobs via scheduled-gate.
 #
-# Hosted runners cannot reach the FFMPEG_DL_SERVER host. Without it,
-# scripts/ci-ffmpeg.cjs warns and skips the download, and the E2E suite runs
-# against the runner's system FFmpeg instead.
+# Jobs that test or build the app run scripts/ci-ffmpeg.cjs first. It downloads
+# the FFmpeg release pinned in .ffmpegrc (public, no secret) and verifies its
+# checksums.
 
 on:
   push:
@@ -110,25 +110,16 @@ jobs:
             librsvg2-dev \
             patchelf \
             xvfb
-      # Apt ffmpeg lacks the scale filter's reset_sar option.
-      - name: Install Homebrew ffmpeg-full
-        shell: bash
-        run: |
-          set -euo pipefail
-          brew=/home/linuxbrew/.linuxbrew/bin/brew
-          "$brew" install ffmpeg-full
-          bin="$("$brew" --prefix ffmpeg-full)/bin"
-          "$bin/ffmpeg" -hide_banner -h filter=scale 2>&1 | grep reset_sar > /dev/null
-          "$bin/ffmpeg" -hide_banner -encoders 2>&1 | grep libwebp_anim > /dev/null
-          echo "$bin" >> "$GITHUB_PATH"
       - run: npm ci --ignore-scripts
+      # ffmpeg:check:current verifies both Linux architectures.
       - name: Prepare bundled FFmpeg payload
-        run: node scripts/ci-ffmpeg.cjs
+        run: node scripts/ci-ffmpeg.cjs --target linux:x64 --target linux:arm64
       - name: Strict Cargo license notices
         run: npm run licenses:cargo:strict
       - name: Quality gate
         env:
           WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          REQUIRE_FFMPEG_PAYLOAD: "1"
         run: npm run test:all
       - name: Upload E2E evidence
         if: always()
@@ -173,6 +164,11 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: node scripts/npm-audit-signatures.cjs
       - run: npm run test:cov
+      # macOS images ship p7zip, which cannot extract 7-Zip's ARM64 filter.
+      - name: Install 7-Zip
+        if: runner.os == 'macOS'
+        shell: bash
+        run: command -v 7zz > /dev/null || brew install sevenzip
       - name: Prepare bundled FFmpeg payload
         run: node scripts/ci-ffmpeg.cjs
       - run: npm run prepare:rust-tests
@@ -182,20 +178,6 @@ jobs:
       # paths differ per OS, so they run here on each host.
       - name: Vendored updater tests
         run: cargo test --locked --manifest-path src-tauri/vendor/tauri-plugin-updater/Cargo.toml --lib
-      - name: Install FFmpeg for E2E conversion scenarios
-        shell: bash
-        run: |
-          set -euo pipefail
-          case "$RUNNER_OS" in
-            Windows) choco install ffmpeg --no-progress -y ;;
-            macOS)
-              brew install ffmpeg-full
-              bin="$(brew --prefix ffmpeg-full)/bin"
-              "$bin/ffmpeg" -hide_banner -h filter=scale 2>&1 | grep reset_sar > /dev/null
-              "$bin/ffmpeg" -hide_banner -encoders 2>&1 | grep libwebp_anim > /dev/null
-              echo "$bin" >> "$GITHUB_PATH"
-              ;;
-          esac
       - run: npm run test:e2e
       - name: Upload E2E evidence
         if: always()
@@ -227,7 +209,7 @@ jobs:
         run: npm run validate:updater:live
 
   # Unsigned compile smoke only: not a release. Signed NSIS/DMG/AppImage stay on
-  # build VMs. FFmpeg is not public, so CI compiles against development stubs.
+  # build VMs. Every target compiles against its real pinned FFmpeg.
   smoke-build:
     needs: quality-gate
     if: ${{ success() && github.event_name != 'schedule' }}
@@ -237,21 +219,27 @@ jobs:
         include:
           - os: ubuntu-24.04
             triple: x86_64-unknown-linux-gnu
+            ffmpeg: linux:x64
             binary: conv2
           - os: ubuntu-24.04-arm
             triple: aarch64-unknown-linux-gnu
+            ffmpeg: linux:arm64
             binary: conv2
           - os: macos-26
             triple: aarch64-apple-darwin
+            ffmpeg: mac:arm64
             binary: conv2
           - os: macos-26-intel
             triple: x86_64-apple-darwin
+            ffmpeg: mac:x64
             binary: conv2
           - os: windows-latest
             triple: x86_64-pc-windows-msvc
+            ffmpeg: win:x64
             binary: conv2.exe
           - os: windows-11-arm
             triple: aarch64-pc-windows-msvc
+            ffmpeg: win:arm64
             binary: conv2.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 105
@@ -290,11 +278,34 @@ jobs:
       - run: npm run sync-version
       - name: Verify synchronized version files are committed
         run: git diff --exit-code
-      - run: node scripts/prepare-sidecars.js --allow-stub-ffmpeg --target ${{ matrix.triple }}
+      # macOS images ship p7zip, which cannot extract 7-Zip's ARM64 filter.
+      - name: Install 7-Zip
+        if: runner.os == 'macOS'
+        shell: bash
+        run: command -v 7zz > /dev/null || brew install sevenzip
+      - name: Prepare bundled FFmpeg payload
+        run: node scripts/ci-ffmpeg.cjs --target ${{ matrix.ffmpeg }}
+      - run: node scripts/prepare-sidecars.js --target ${{ matrix.triple }}
+      - name: Verify the prepared sidecars run the pinned FFmpeg
+        shell: bash
+        env:
+          SIDECAR_SUFFIX: ${{ matrix.triple }}${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: |
+          node - <<'JS'
+          const { execFileSync } = require("node:child_process");
+          const { loadFfmpegSource, reportsVersion } = require("./scripts/ffmpeg-source.cjs");
+          const { version } = loadFfmpegSource();
+          for (const tool of ["ffmpeg", "ffprobe"]) {
+            const file = `./src-tauri/binaries/conv2-${tool}-${process.env.SIDECAR_SUFFIX}`;
+            const [line] = execFileSync(file, ["-version"], { encoding: "utf8" }).split(/\r?\n/);
+            console.log(line);
+            if (!reportsVersion(line.replace(/^ffprobe /, "ffmpeg "), version)) {
+              throw new Error(`${file} does not report FFmpeg ${version}`);
+            }
+          }
+          JS
       - run: npm run licenses
       - name: Unsigned tauri build (no bundle)
-        env:
-          CONV2_ALLOW_STUB_SIDECARS: "1"
         run: npx tauri build --no-bundle
       - name: Verify the E2E hook is absent from the production bundle
         shell: bash

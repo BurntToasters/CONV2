@@ -537,6 +537,7 @@ mod tests {
             error_detail: None,
             output_path: (status == QueueItemStatus::Done).then(|| format!("/out/{name}")),
             used_cpu_fallback: cpu.then_some(true),
+            warning: None,
         }
     }
 

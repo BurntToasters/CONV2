@@ -13,6 +13,8 @@ use std::time::Duration;
 const STAGE_PREFIX: &str = ".conv2-stage-v2-";
 const LEASE: &[u8] = b"CONV2 stage v2\n";
 const STAGE_FILE_STEM: &str = "output";
+/// GIF palette written beside the staged output.
+pub(super) const PALETTE_FILE: &str = "palette.png";
 /// Attempts per candidate name for errors other than "already exists".
 const INSTALL_ATTEMPTS: u32 = 3;
 /// Suffixes that may fail with such errors before publishing gives up.
@@ -349,8 +351,8 @@ pub(super) fn install_no_replace(staged: &Path, destination: &Path) -> std::io::
 }
 
 /// Sweep abandoned stages whose lease is valid and unlocked and that hold only
-/// `lease` plus regular files with stem `output`. Any other entry or link
-/// leaves the whole stage untouched.
+/// `lease`, regular files with stem `output`, and the GIF palette. Any other
+/// entry or link leaves the whole stage untouched.
 pub fn sweep_stale(output_dir: &Path) {
     use std::ffi::OsStr;
     use std::io::Read;
@@ -408,7 +410,8 @@ pub fn sweep_stale(output_dir: &Path) {
                     break;
                 }
             } else if kind.is_file()
-                && Path::new(&name).file_stem() == Some(OsStr::new(STAGE_FILE_STEM))
+                && (name == PALETTE_FILE
+                    || Path::new(&name).file_stem() == Some(OsStr::new(STAGE_FILE_STEM)))
             {
                 outputs.push(item.path());
             } else {

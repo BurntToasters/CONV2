@@ -95,7 +95,7 @@ Notes:
 ## FFmpeg
 
 CONV2 bundles a platform-specific FFmpeg and FFprobe, verified against a
-checksum manifest before every run. See the source at: https://github.com/BurntToasters/ffmpeg-static-builds
+checksum manifest before every run. See the source at: https://github.com/BurntToasters/ffmpeg_osx-builder
 
 ### Want more info? Please visit: [https://help.rosie.run/conv2/en-us/faq](https://help.rosie.run/conv2/en-us/faq)!
 
@@ -107,7 +107,7 @@ CONV2 is a Tauri 2 application: a TypeScript frontend (Vite) and a Rust backend.
 
 - Prerequisites per platform are in [build-setup.md](build-setup.md).
 - Install dependencies with `npm ci`, then fetch FFmpeg with `npm run get:ffmpeg`
-  (needs `FFMPEG_DL_SERVER`) or use `npm run prepare:rust-tests` for stubs.
+  (needs 7-Zip) or use `npm run prepare:rust-tests` for stubs.
 - Run the app with `npm run tauri:dev`; build without bundling with
   `npx tauri build --no-bundle`.
 - Scripts are listed in `package.json`. How the code fits together is in

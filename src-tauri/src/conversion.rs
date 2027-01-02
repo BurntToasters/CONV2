@@ -248,6 +248,7 @@ fn reject_all(input_paths: &[String], prefix: &str, error: &str, total: usize) -
             error_detail: None,
             output_path: None,
             used_cpu_fallback: None,
+            warning: None,
         })
         .collect();
     snapshot
@@ -400,6 +401,23 @@ fn snapshot_of(preset_id: &str, items: &[QueueItemSnapshot]) -> QueueSnapshot {
     }
 }
 
+// Warning failure modes:
+// 1. A CPU retry drops it: it lives on the item, not on an attempt.
+// 2. It only appears at the end: publish when raised.
+// 3. A second warning replaces the first: append the sentence.
+// 4. It leaks a home path: redact as errors are.
+fn raise_warning(preset_id: &str, items: &mut [QueueItemSnapshot], index: usize, sentence: &str) {
+    let sentence = validation::redact_paths(sentence);
+    match &mut items[index].warning {
+        Some(warning) => {
+            warning.push(' ');
+            warning.push_str(&sentence);
+        }
+        empty => *empty = Some(sentence),
+    }
+    publish_snapshot(snapshot_of(preset_id, items));
+}
+
 fn run_queue(run: u64, request: QueueRequest) -> QueueSnapshot {
     let _guard = RunGuard { run };
     let now = app_state::now_ms();
@@ -416,6 +434,7 @@ fn run_queue(run: u64, request: QueueRequest) -> QueueSnapshot {
             error_detail: None,
             output_path: None,
             used_cpu_fallback: None,
+            warning: None,
         })
         .collect();
 
@@ -434,6 +453,7 @@ fn run_queue(run: u64, request: QueueRequest) -> QueueSnapshot {
     os_integration::conversion_activity_started(&settings);
 
     let swept = Arc::new(Mutex::new(HashSet::new()));
+    let low_disk_warned = Arc::new(Mutex::new(HashSet::new()));
     let mut gpu = request.gpu;
     for index in 0..items.len() {
         if is_cancelled(run) {
@@ -474,8 +494,17 @@ fn run_queue(run: u64, request: QueueRequest) -> QueueSnapshot {
             output_directory: request.output_directory.clone(),
             show_debug,
             swept: Arc::clone(&swept),
+            low_disk_warned: Arc::clone(&low_disk_warned),
         };
-        let mut outcome = convert_one(run, request.preset, &items[index].input_path, gpu, &options);
+        let input_path = items[index].input_path.clone();
+        let mut outcome = convert_one(
+            run,
+            request.preset,
+            &input_path,
+            gpu,
+            &options,
+            &mut |sentence| raise_warning(&request.preset_id, &mut items, index, sentence),
+        );
         let mut used_cpu_fallback = gpu == GpuVendor::Cpu && request.gpu != GpuVendor::Cpu;
         if !is_cancelled(run)
             && ffmpeg_failure::should_retry_with_cpu(
@@ -498,9 +527,10 @@ fn run_queue(run: u64, request: QueueRequest) -> QueueSnapshot {
             outcome = convert_one(
                 run,
                 request.preset,
-                &items[index].input_path,
+                &input_path,
                 GpuVendor::Cpu,
                 &options,
+                &mut |sentence| raise_warning(&request.preset_id, &mut items, index, sentence),
             );
             used_cpu_fallback = true;
             if gpu != GpuVendor::Cpu {
@@ -554,6 +584,8 @@ struct ConvertOptions<'a> {
     show_debug: bool,
     /// Output folders already swept for stale stage dirs in this batch.
     swept: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Output drives already warned about low space in this batch.
+    low_disk_warned: Arc<Mutex<HashSet<String>>>,
 }
 
 impl ConvertOptions<'_> {
@@ -664,6 +696,7 @@ fn convert_one(
     input_path: &str,
     gpu_override: GpuVendor,
     options: &ConvertOptions<'_>,
+    warn: &mut dyn FnMut(&str),
 ) -> Outcome {
     let Some(input) = validation::existing_file(input_path) else {
         return Outcome::failed("Invalid input file path");
@@ -839,7 +872,11 @@ fn convert_one(
             }
         }
     }
-    warn_when_disk_space_is_low(&input, &target.dir, &reporter);
+    if let Some(sentence) =
+        warn_when_disk_space_is_low(&input, &target.dir, &options.low_disk_warned, &reporter)
+    {
+        warn(&sentence);
+    }
 
     let is_video_preset = codec.is_some();
     let mut active_gpu = effective_gpu;
@@ -1024,6 +1061,10 @@ fn convert_one(
             );
             if let Err(reason) = result {
                 reporter.log_always(&format!("Original retained: {reason}\n"));
+                warn(&format!(
+                    "The original file was kept, not moved to the Trash: {}.",
+                    reason.trim_end_matches('.')
+                ));
             }
         }
         #[cfg(windows)]
@@ -1166,7 +1207,31 @@ fn maybe_trash_original(
         return Err("file changed or queue cancelled during verification".into());
     }
     // Delete the real path directly so OS Trash keeps the original folder for Restore.
-    trash::delete(input).map_err(|e| e.to_string())
+    move_to_trash(input)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn move_to_trash(path: &Path) -> Result<(), String> {
+    trash::delete(path).map_err(|e| e.to_string())
+}
+
+// Flatpak hides `trash` crate deletions in the app's private data, so use GIO.
+// Failure modes, each must keep the original and report:
+// 1. Trash portal missing.
+// 2. File outside the portal's reach, or not openable.
+// 3. Portal refuses, including a drive without Trash support.
+// 4. Call stalls: runs on the queue's blocking worker, never the UI thread;
+//    D-Bus times it out.
+// 5. File on another drive: the host decides; no copy or delete fallback.
+#[cfg(target_os = "linux")]
+fn move_to_trash(path: &Path) -> Result<(), String> {
+    if crate::platform::flatpak_build() {
+        use gio::prelude::FileExt;
+        return gio::File::for_path(path)
+            .trash(gio::Cancellable::NONE)
+            .map_err(|e| format!("the desktop's Trash service did not accept the file ({e})"));
+    }
+    trash::delete(path).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -1547,7 +1612,7 @@ fn run_ffmpeg(
         let Ok(original) = identity(input) else {
             return Attempt::failed("Cannot identify the GIF source.".into());
         };
-        let palette = stage.path().with_file_name("palette.png");
+        let palette = stage.path().with_file_name(staging::PALETTE_FILE);
         let Some((first, second)) =
             command_builders::gif_passes(&staged_args, &palette.to_string_lossy())
         else {
@@ -1804,20 +1869,46 @@ fn free_bytes(dir: &Path) -> Option<u64> {
     }
 }
 
-fn warn_when_disk_space_is_low(input: &str, output_dir: &Path, reporter: &Reporter) {
-    let Ok(input_size) = std::fs::metadata(input).map(|meta| meta.len()) else {
-        return;
-    };
-    let Some(available) = free_bytes(output_dir) else {
-        return;
-    };
-    if available < input_size {
-        reporter.log(&format!(
-            "Warning: Low disk space - available: {} MB, input size: {} MB\n",
-            available / 1024 / 1024,
-            input_size / 1024 / 1024
-        ));
+/// Identifies the drive holding `dir`: device id on Unix, path prefix elsewhere.
+fn drive_key(dir: &Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(meta) = std::fs::metadata(dir) {
+            return meta.dev().to_string();
+        }
     }
+    dir.components()
+        .next()
+        .map(|root| root.as_os_str().to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+/// Logs once per output drive, and returns the sentence for the queue item.
+fn warn_when_disk_space_is_low(
+    input: &str,
+    output_dir: &Path,
+    warned: &Mutex<HashSet<String>>,
+    reporter: &Reporter,
+) -> Option<String> {
+    let input_size = std::fs::metadata(input).ok()?.len();
+    let available = free_bytes(output_dir)?;
+    if available >= input_size
+        || !warned
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(drive_key(output_dir))
+    {
+        return None;
+    }
+    let (available, input_size) = (available / 1024 / 1024, input_size / 1024 / 1024);
+    let message =
+        format!("Warning: Low disk space - available: {available} MB, input size: {input_size} MB");
+    crate::logging::warn(&message);
+    reporter.log_always(&format!("{message}\n"));
+    Some(format!(
+        "Low disk space on the output drive: {available} MB available for a {input_size} MB input."
+    ))
 }
 
 #[cfg(test)]

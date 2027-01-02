@@ -21,14 +21,22 @@ export const configureQueueView = (next: QueueViewDeps): void => {
 
 let lastQueueDisplaySnapshot: QueueSnapshot | null = null;
 
-/** The last multi-file or failed batch shown, kept after the run for Retry failed. */
+/** The last batch that needed the list, kept after the run for Retry failed. */
 export const getLastQueueDisplaySnapshot = (): QueueSnapshot | null => lastQueueDisplaySnapshot;
+
+/** A single successful file needs no list unless it carries a warning. */
+const needsQueueList = (snapshot: QueueSnapshot): boolean =>
+  snapshot.total > 1 ||
+  snapshot.items.some(
+    (item) => item.status === 'failed' || item.status === 'cancelled' || Boolean(item.warning)
+  );
 
 /** Everything that affects how a single queue row is drawn. */
 const queueRowSignature = (item: QueueItemSnapshot): string =>
   [
     item.status,
     item.error ?? '',
+    item.warning ?? '',
     item.usedCpuFallback ? '1' : '0',
     item.fileName,
     deps.isConverting() ? '1' : '0',
@@ -77,6 +85,12 @@ const fillQueueRow = (li: HTMLLIElement, item: QueueItemSnapshot): void => {
     statusWrap.append(retryOne);
   }
   li.replaceChildren(name, statusWrap);
+  if (item.warning) {
+    const warning = document.createElement('span');
+    warning.className = 'conversion-queue-warning';
+    warning.textContent = item.warning;
+    li.append(warning);
+  }
 };
 
 // Rows are cached by item id so a snapshot only repaints the rows that changed.
@@ -91,23 +105,14 @@ export const resetQueueRowCache = (): void => {
 
 export const renderConversionQueue = (snapshot: QueueSnapshot | null): void => {
   if (snapshot) {
-    lastQueueDisplaySnapshot =
-      snapshot.total > 1 ||
-      snapshot.items.some((item) => item.status === 'failed' || item.status === 'cancelled')
-        ? snapshot
-        : null;
+    lastQueueDisplaySnapshot = needsQueueList(snapshot) ? snapshot : null;
   }
 
   const display =
     snapshot ??
     (!deps.isConverting() && lastQueueDisplaySnapshot ? lastQueueDisplaySnapshot : null);
 
-  const showBatchUi =
-    display &&
-    (display.total > 1 ||
-      display.items.some((item) => item.status === 'failed' || item.status === 'cancelled'));
-
-  if (!showBatchUi || !display) {
+  if (!display || !needsQueueList(display)) {
     elements.conversionQueue.hidden = true;
     elements.conversionQueueList.replaceChildren();
     resetQueueRowCache();

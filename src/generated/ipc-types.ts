@@ -74,7 +74,11 @@ export type QueueItemSnapshot = { id: string, inputPath: string, fileName: strin
 /**
  * Raw FFmpeg stderr tail (paths redacted) for the Details view.
  */
-errorDetail?: string | null, outputPath?: string | null, usedCpuFallback?: boolean | null, };
+errorDetail?: string | null, outputPath?: string | null, usedCpuFallback?: boolean | null, 
+/**
+ * Non-fatal notices for this file (paths redacted).
+ */
+warning?: string | null, };
 
 export type QueueSnapshot = { active: boolean, presetId: string, currentIndex: number, total: number, items: Array<QueueItemSnapshot>, };
 

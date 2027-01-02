@@ -43,6 +43,12 @@
       "allowedSkips": []
     },
     {
+      "name": "shortcut-labels",
+      "feature": "ui",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
       "name": "preset-matrix",
       "feature": "conversion",
       "owner": "main",
@@ -62,6 +68,12 @@
     },
     {
       "name": "output-naming",
+      "feature": "conversion",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "original-retained-warning",
       "feature": "conversion",
       "owner": "main",
       "allowedSkips": []
@@ -170,6 +182,18 @@
     },
     {
       "name": "ui-screenshots",
+      "feature": "ui",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "update-download-cancel",
+      "feature": "ui",
+      "owner": "main",
+      "allowedSkips": []
+    },
+    {
+      "name": "button-hover-contrast",
       "feature": "ui",
       "owner": "main",
       "allowedSkips": []

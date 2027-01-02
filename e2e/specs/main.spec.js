@@ -5,6 +5,18 @@ import { spawnSync } from "node:child_process";
 import { browser, $, $$ } from "@wdio/globals";
 import { api, helper, waitForAppReady } from "../helpers/app-bridge.js";
 import { sha256File } from "../helpers/hash.js";
+import {
+  THEMES,
+  closeSettings,
+  openSettings,
+  selectAppearance,
+  waitForAnimationsToSettle,
+} from "../helpers/appearance.js";
+import {
+  assertReadableAtRestAndHover,
+  assertReadableDisabled,
+} from "../helpers/contrast.js";
+import { configureUpdater, startUpdateFeed } from "../helpers/update-feed.js";
 import { createRequire } from "node:module";
 
 const AXE_SOURCE = fs.readFileSync(
@@ -24,27 +36,6 @@ const PACKAGE = JSON.parse(
 );
 
 const results = [];
-
-/** Axe and screenshots must not sample a half-faded frame. */
-async function waitForAnimationsToSettle() {
-  await browser.waitUntil(
-    async () =>
-      browser.execute(
-        () =>
-          // Ambient effects loop forever; only finite animations must finish.
-          document.getAnimations().filter((animation) => {
-            const timing = animation.effect?.getComputedTiming();
-            if (!Number.isFinite(timing?.endTime)) return false;
-            // WebKitGTK can leave a transition behind a modal pending forever.
-            if (animation.pending && animation.playState === "running") {
-              animation.finish();
-            }
-            return animation.playState === "running";
-          }).length === 0,
-      ),
-    { timeout: 10_000, timeoutMsg: "CSS animations never settled" },
-  );
-}
 
 function record(name, details = {}) {
   results.push({ name, status: "passed", ...details });
@@ -245,6 +236,73 @@ function audioPacketHash(file, track) {
   return run.stdout.trim();
 }
 
+/** Open the preset's group if needed, then select its card. */
+async function selectPreset(group, id) {
+  if (!(await $("#presetSearch").isDisplayed())) {
+    await $("#presetPanelToggle").click();
+  }
+  const card = $(`.preset-card[data-preset-id="${id}"]`);
+  if (!(await card.isExisting())) {
+    for (const parent of await $$(".preset-parent-btn")) {
+      if ((await parent.$(".preset-parent-label").getText()) === group) {
+        await parent.click();
+        // The click re-renders the list, so the other elements are stale.
+        break;
+      }
+    }
+  }
+  await card.click();
+}
+
+const waitForButtonText = (text) =>
+  browser.waitUntil(
+    async () => (await $("#checkUpdateBtn").getText()) === text,
+    { timeout: 30_000, timeoutMsg: `the update button never read ${text}` },
+  );
+
+/**
+ * Run `body` while Settings offers an update from a loopback feed, then clear
+ * the offer so no later scenario sees it.
+ */
+async function withUpdateOffer(body) {
+  const feed = await startUpdateFeed();
+  try {
+    await configureUpdater(feed, { isPackaged: true });
+    await openSettings();
+    await $("#checkUpdateBtn").click();
+    await waitForButtonText("Update Available!");
+    assert.ok(feed.checks > 0, "the loopback feed answered the check");
+    await body(feed);
+  } finally {
+    feed.offer = false;
+    await openSettings();
+    // A download left running by a failure is cancelled first.
+    if ((await $("#checkUpdateBtn").getText()).startsWith("Cancel")) {
+      await $("#checkUpdateBtn").click();
+      await waitForButtonText("Update Available!");
+    }
+    await api("checkForUpdates");
+    await waitForButtonText("Check Now");
+    await configureUpdater(feed, { isPackaged: false });
+    await closeSettings();
+    await feed.close();
+  }
+}
+
+/**
+ * Empty the selection. Decided by the list itself: isDisplayed() is false while
+ * the panel is still fading in, which skipped the click and left files behind.
+ */
+async function clearSelection() {
+  const rows = async () => (await $$(".selected-file-item")).length;
+  if ((await rows()) === 0) return;
+  await $("#clearSelectedFilesBtn").click();
+  await browser.waitUntil(async () => (await rows()) === 0, {
+    timeout: 5000,
+    timeoutMsg: "the selection never cleared",
+  });
+}
+
 const DATA_DIR = path.join(env.CONV2_E2E_PROFILE ?? "", "app-data");
 
 const readSettingsFile = () =>
@@ -343,6 +401,44 @@ describe("CONV2 main window", () => {
       presets: presets.length,
       ffmpeg,
     });
+  });
+
+  it("labels shortcuts with the platform's modifier key", async () => {
+    await browser.waitUntil(
+      () =>
+        browser.execute(
+          () => document.documentElement.dataset.appReady === "true",
+        ),
+      { timeoutMsg: "the app never finished starting" },
+    );
+    const keys = JSON.parse(
+      await browser.execute(() =>
+        JSON.stringify(
+          [...document.querySelectorAll("[data-mod-key]")].map((key) => ({
+            footer: Boolean(key.closest(".keyboard-hints")),
+            text: key.textContent.trim(),
+            label:
+              key.querySelector('[role="img"]')?.getAttribute("aria-label") ??
+              null,
+          })),
+        ).replace(
+          /[\u0080-\uffff]/g,
+          (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+        ),
+      ),
+    );
+    const expected =
+      process.platform === "darwin"
+        ? { text: "\u2318", label: "Command" }
+        : { text: "Ctrl", label: null };
+    assert.ok(
+      keys.some((key) => key.footer),
+      "the footer names a modifier key",
+    );
+    for (const { text, label } of keys) {
+      assert.deepEqual({ text, label }, expected);
+    }
+    record("shortcut-labels", { keys });
   });
 
   it("runs a mixed batch and reports each file", async () => {
@@ -662,6 +758,92 @@ describe("CONV2 main window", () => {
     });
   });
 
+  it("keeps an original that changed mid-conversion and says why", async function () {
+    this.timeout(300_000);
+    // Only this generated copy can ever be a candidate for the Trash.
+    const dir = freshOutput("original-retained");
+    const original = path.join(dir, "retained.mp4");
+    const slice = spawnSync(env.CONV2_E2E_FFMPEG, [
+      "-v",
+      "error",
+      "-i",
+      FILES["long.mp4"],
+      "-t",
+      "20",
+      "-c",
+      "copy",
+      original,
+    ]);
+    assert.equal(slice.status, 0);
+    const admittedHash = sha256File(original);
+    let item;
+    try {
+      await api("saveSettings", { moveOriginalToTrashOnSuccess: true });
+      // The queue list is drawn only for a queue the Convert button started.
+      await helper("stubInputFiles", [original]);
+      await $("#browseFilesBtn").click();
+      await $("#convertBtn").waitForEnabled({ timeout: 10_000 });
+      await selectPreset("H.264", "h264-quality");
+      await helper("resetCollected");
+      await $("#convertBtn").click();
+      await browser.waitUntil(
+        async () => (await helper("collected")).progress.length > 0,
+        {
+          interval: 25,
+          timeout: 60_000,
+          timeoutMsg: "conversion must have opened the original",
+        },
+      );
+      const stamp = new Date(fs.statSync(original).mtimeMs + 3_600_000);
+      fs.utimesSync(original, stamp, stamp);
+      let last;
+      await browser.waitUntil(
+        async () => {
+          last = (await helper("collected")).snapshots.at(-1);
+          return Boolean(
+            last &&
+            !last.active &&
+            last.items.every((entry) => TERMINAL.has(entry.status)),
+          );
+        },
+        {
+          timeout: 180_000,
+          interval: 300,
+          timeoutMsg: "the conversion never finished",
+        },
+      );
+      assert.equal(last.items.length, 1);
+      [item] = last.items;
+      assert.equal(item.status, "done", item.error ?? "");
+      assert.match(item.warning ?? "", /original file was kept/i);
+      assert.ok(fs.existsSync(original), "the changed original is not trashed");
+      assert.equal(sha256File(original), admittedHash);
+      assert.ok(fs.existsSync(item.outputPath), "the output was published");
+
+      const row = $(".conversion-queue-warning");
+      await row.waitForDisplayed({
+        timeoutMsg: "one file with a warning shows no queue row",
+      });
+      assert.equal((await $$("#conversionQueueList li")).length, 1);
+      assert.equal(await row.getText(), item.warning);
+      await browser.waitUntil(
+        async () =>
+          /warning/.test(await $("#statusMessage").getAttribute("class")),
+        { timeoutMsg: "the status line never warned" },
+      );
+      assert.match(
+        await $("#statusMessage").getText(),
+        /original file was kept/i,
+      );
+    } finally {
+      await api("saveSettings", { moveOriginalToTrashOnSuccess: false });
+      await helper("restoreDialogs");
+      if (item?.outputPath) fs.rmSync(item.outputPath, { force: true });
+      await clearSelection();
+    }
+    record("original-retained-warning", { warning: item.warning });
+  });
+
   it("sweeps unlocked abandoned stages before a batch", async () => {
     const out = freshOutput("stage-sweep");
     const stale = ".conv2-stage-v2-disposable";
@@ -670,9 +852,16 @@ describe("CONV2 main window", () => {
     const legacy = ".conv2-stage-2000000000-0";
     const live = `.conv2-stage-${process.pid}-0`;
     const nested = ".conv2-stage-v2-recovery";
-    for (const name of [stale, crashed, kept, legacy, live, nested])
+    // A GIF encode's palette is the app's own; any other file is not.
+    const paletted = ".conv2-stage-v2-palette";
+    const unknown = ".conv2-stage-v2-unknown";
+    const seeded = [stale, crashed, kept, legacy, live, nested];
+    for (const name of [...seeded, paletted, unknown])
       fs.mkdirSync(path.join(out, name));
-    for (const name of [stale, crashed, nested])
+    for (const name of [paletted, unknown])
+      fs.writeFileSync(path.join(out, name, "palette.png"), "palette bytes");
+    fs.writeFileSync(path.join(out, unknown, "notes.bin"), "unknown bytes");
+    for (const name of [stale, crashed, nested, paletted, unknown])
       fs.writeFileSync(path.join(out, name, "lease"), "CONV2 stage v2\n");
     fs.writeFileSync(path.join(out, kept, "lease"), "");
     for (const name of [legacy, live, nested])
@@ -700,11 +889,21 @@ describe("CONV2 main window", () => {
     );
     assert.ok(fs.existsSync(path.join(out, live, "x")), "a live pid's stage");
     assert.ok(fs.existsSync(path.join(out, nested, "x")), "recoverable output");
+    assert.ok(!fs.existsSync(path.join(out, paletted)), "a palette-only stage");
+    assert.deepEqual(
+      listOutputs(path.join(out, unknown)),
+      ["lease", "notes.bin", "palette.png"],
+      "a stage holding an unknown file is left whole",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(out, unknown, "notes.bin"), "utf8"),
+      "unknown bytes",
+    );
     const names = listOutputs(out);
     assert.deepEqual(
       names.filter((name) => name.startsWith(".conv2-stage-")).sort(),
-      [kept, legacy, live, nested].sort(),
-      "only the seeded invalid, live and nested stage folders remain; the app's own are gone",
+      [kept, legacy, live, nested, unknown].sort(),
+      "only the seeded invalid, live, nested and unknown-file folders remain; the app's own are gone",
     );
     assert.deepEqual(
       names.filter((name) => !name.startsWith(".conv2-stage-")),
@@ -722,9 +921,10 @@ describe("CONV2 main window", () => {
     fs.rmSync(path.join(out, live), { recursive: true, force: true });
     fs.rmSync(path.join(out, nested), { recursive: true, force: true });
     fs.rmSync(path.join(out, legacy), { recursive: true, force: true });
+    fs.rmSync(path.join(out, unknown), { recursive: true, force: true });
     record("stale-stage-sweep", {
-      swept: [stale, crashed],
-      kept: [kept, legacy, live, nested],
+      swept: [stale, crashed, paletted],
+      kept: [kept, legacy, live, nested, unknown],
     });
   });
 
@@ -1193,7 +1393,20 @@ describe("CONV2 main window", () => {
     // paletted source reaches H.264 unconverted; a TS remux drops frames;
     // a text file slips through the widened filter.
     this.timeout(600_000);
-    const newInputs = ["clip.ts", "clip.mts", "clip.mxf", "clip.gif"];
+    const newInputs = [
+      "clip.ts",
+      "clip.mts",
+      "clip.mxf",
+      "clip.gif",
+      "clip.wmv",
+    ];
+    // The WMV case only counts if the fixture really is ASF with WMV2 and WMA2.
+    const wmv = probe(FILES["clip.wmv"]);
+    assert.equal(wmv.format.format_name, "asf");
+    assert.deepEqual(wmv.streams.map((stream) => stream.codec_name).sort(), [
+      "wmav2",
+      "wmv2",
+    ]);
     const names = async () => {
       const found = [];
       for (const element of await $$(
@@ -1217,13 +1430,8 @@ describe("CONV2 main window", () => {
         `${label} hides the refusal`,
       );
     };
-    const clearList = async () => {
-      if (await $("#clearSelectedFilesBtn").isDisplayed()) {
-        await $("#clearSelectedFilesBtn").click();
-      }
-    };
     try {
-      await clearList();
+      await clearSelection();
       // Refuse first: later successful picks clear the error status.
       await helper("stubInputFiles", [FILES["notes.txt"]]);
       await $("#browseFilesBtn").click();
@@ -1240,7 +1448,7 @@ describe("CONV2 main window", () => {
       );
       await $("#browseFilesBtn").click();
       await expectListed("file picker");
-      await clearList();
+      await clearSelection();
 
       await browser.execute(
         async (paths) => {
@@ -1249,10 +1457,10 @@ describe("CONV2 main window", () => {
         newInputs.map((name) => FILES[name]),
       );
       await expectListed("drag-drop");
-      await clearList();
+      await clearSelection();
     } finally {
       await helper("restoreDialogs");
-      await clearList();
+      await clearSelection();
       // Hiding keeps the error class and text; later tests read them.
       await browser.execute(() => {
         const status = document.getElementById("statusMessage");
@@ -1271,8 +1479,17 @@ describe("CONV2 main window", () => {
       });
       const item = final.items[0];
       assert.equal(item.status, "done", `${input}: ${item.error ?? ""}`);
-      const video = videoOf(probe(item.outputPath));
+      const media = probe(item.outputPath);
+      const video = videoOf(media);
       assert.equal(video?.codec_name, "h264", `${input} codec`);
+      if (input === "clip.wmv") {
+        assert.ok(
+          media.streams.some((stream) => stream.codec_name === "aac"),
+          "the WMA track survives",
+        );
+        const duration = Number(media.format.duration);
+        assert.ok(Math.abs(duration - 2) < 0.6, `WMV duration ${duration}`);
+      }
       assert.equal(video?.pix_fmt, "yuv420p", `${input} pix_fmt`);
       converted.push({ input, codec: video.codec_name, pixFmt: video.pix_fmt });
     }
@@ -1695,13 +1912,9 @@ describe("CONV2 main window", () => {
     );
     await waitForAnimationsToSettle();
     await browser.execute(AXE_SOURCE);
-    const themes = ["dark", "light", "midnight-blue", "high-contrast-dark"];
     const reports = [];
-    for (const theme of themes) {
-      await browser.execute((id) => {
-        document.documentElement.setAttribute("data-theme", id);
-      }, theme);
-      await waitForAnimationsToSettle();
+    for (const theme of THEMES) {
+      await selectAppearance({ theme });
       const encoded = await browser.executeAsync((done) => {
         window.axe
           .run(document, {
@@ -1756,6 +1969,7 @@ describe("CONV2 main window", () => {
       [],
       `axe violations: ${JSON.stringify(failing, null, 1)}`,
     );
+    await selectAppearance({ theme: "dark" });
     await $("#clearSelectedFilesBtn").click();
     await helper("restoreDialogs");
     record("accessibility-themes", {
@@ -1776,28 +1990,122 @@ describe("CONV2 main window", () => {
       assert.ok(fs.statSync(target).size > 2000, `${file} is not blank`);
       shots.push({ name, file, sha256: sha256File(target) });
     };
-    for (const theme of [
-      "dark",
-      "light",
-      "midnight-blue",
-      "high-contrast-dark",
-    ]) {
-      await browser.execute((id) => {
-        document.documentElement.setAttribute("data-theme", id);
-      }, theme);
-      await waitForAnimationsToSettle();
+    for (const theme of THEMES) {
+      await selectAppearance({ theme });
       await capture(`main-${theme}`);
-      await $("#settingsBtn").click();
-      await $("#settingsModal").waitForDisplayed({ timeout: 5000 });
+      await openSettings();
       await waitForAnimationsToSettle();
       await capture(`settings-${theme}`);
-      await browser.keys("Escape");
-      await $("#settingsModal").waitForDisplayed({
-        timeout: 5000,
-        reverse: true,
-      });
+      await closeSettings();
     }
+    await selectAppearance({ theme: "dark" });
     record("ui-screenshots", { shots });
+  });
+
+  it("keeps the danger and update buttons readable at rest and hovered", async function () {
+    this.timeout(240_000);
+    const rows = [];
+    const disabledConvert = [];
+    await clearSelection();
+    assert.equal((await $$(".selected-file-item")).length, 0);
+    for (const style of ["glass", "flat"]) {
+      for (const theme of THEMES) {
+        await selectAppearance({ theme, style });
+        assert.equal(await $("#settingsModal").isDisplayed(), false);
+        const ratio = await assertReadableDisabled(
+          "#convertBtn",
+          `${style} ${theme} #convertBtn`,
+        );
+        disabledConvert.push({ style, theme, ratio });
+      }
+    }
+    await selectAppearance({ theme: "dark", style: "glass" });
+    await withUpdateOffer(async () => {
+      for (const theme of THEMES) {
+        await selectAppearance({ theme });
+        const update = await assertReadableAtRestAndHover(
+          "#checkUpdateBtn.btn-update-available",
+          "--accent-hover",
+          `${theme} Update Available!`,
+        );
+        await $("label:has(#moveOriginalToTrashOnSuccessCheck)").click();
+        await $("#dynamicModal").waitForDisplayed({ timeout: 5_000 });
+        let danger;
+        try {
+          danger = await assertReadableAtRestAndHover(
+            "#modalConfirm.btn-danger",
+            "--error",
+            `${theme} #modalConfirm`,
+          );
+        } finally {
+          await $("#modalCancel").click();
+          await $("#dynamicModal").waitForDisplayed({ reverse: true });
+        }
+        assert.equal(
+          (await api("getSettings")).moveOriginalToTrashOnSuccess,
+          false,
+        );
+        rows.push({ theme, update, danger });
+      }
+      await selectAppearance({ theme: "dark" });
+    });
+    record("button-hover-contrast", { ratios: rows, disabledConvert });
+  });
+
+  it("cancels an update download and offers it again", async function () {
+    this.timeout(180_000);
+    const labels = [];
+    await withUpdateOffer(async (feed) => {
+      const button = $("#checkUpdateBtn");
+      const downloading = async (count) => {
+        await button.click();
+        await browser.waitUntil(
+          async () => /^Cancel download \d+%$/.test(await button.getText()),
+          { timeout: 30_000, timeoutMsg: "no cancel label with a percentage" },
+        );
+        assert.equal(feed.downloads.length, count);
+        assert.equal(await button.isEnabled(), true);
+        labels.push(await button.getText());
+      };
+      const cancelled = async (download) => {
+        await browser.waitUntil(() => download.closed, {
+          timeout: 15_000,
+          timeoutMsg: "the transfer kept running after the cancel",
+        });
+        await waitForButtonText("Update Available!");
+        assert.equal(await button.isEnabled(), true);
+      };
+
+      await downloading(1);
+      await browser.execute(AXE_SOURCE);
+      const name = await browser.execute(() => {
+        window.axe.setup(document.body);
+        try {
+          return window.axe.commons.text.accessibleText(
+            document.getElementById("checkUpdateBtn"),
+          );
+        } finally {
+          window.axe.teardown();
+        }
+      });
+      assert.equal(name, "Cancel download");
+      // The second click of a double click is ignored.
+      await browser.execute(() =>
+        document
+          .getElementById("checkUpdateBtn")
+          .dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2 })),
+      );
+      await browser.pause(1000);
+      assert.equal(feed.downloads[0].closed, false, "a double click cancelled");
+      assert.match(await button.getText(), /^Cancel download/);
+
+      await button.click();
+      await cancelled(feed.downloads[0]);
+      await downloading(2);
+      await button.click();
+      await cancelled(feed.downloads[1]);
+    });
+    record("update-download-cancel", { labels });
   });
 
   it("blocks reload shortcuts and the page menu outside text fields", async () => {
@@ -2129,40 +2437,18 @@ describe("CONV2 main window", () => {
       });
       surfaces.push({ name, violations: JSON.parse(encoded) });
     };
-    const closeSettings = async () => {
-      if (await $("#settingsModal").isDisplayed()) {
-        await browser.keys("Escape");
-        await $("#settingsModal").waitForDisplayed({ reverse: true });
-      }
-    };
-
     await helper("stubInputFiles", [FILES["source.mp4"]]);
     await $("#browseFilesBtn").click();
     await $("#convertBtn").waitForEnabled({ timeout: 10_000 });
 
     for (const style of ["glass", "flat"]) {
-      await browser.execute((value) => {
-        document.documentElement.setAttribute("data-ui-style", value);
-      }, style);
-      for (const theme of [
-        "dark",
-        "light",
-        "midnight-blue",
-        "high-contrast-dark",
-      ]) {
-        await browser.execute((value) => {
-          document.documentElement.setAttribute("data-theme", value);
-        }, theme);
-        await waitForAnimationsToSettle();
+      for (const theme of THEMES) {
+        await selectAppearance({ theme, style });
         await runAxe(`main/${style}/${theme}`);
 
         // The full settings sweep runs in dark only; every theme still checks
         // the general panel, where color contrast lives.
-        await browser.execute(() =>
-          document.getElementById("settingsBtn").focus(),
-        );
-        await $("#settingsBtn").click();
-        await $("#settingsModal").waitForDisplayed();
+        await openSettings();
         await waitForAnimationsToSettle();
         await runAxe(`settings-general/${style}/${theme}`);
         if (theme === "dark") {
@@ -2186,12 +2472,35 @@ describe("CONV2 main window", () => {
           if (!(await $("#debugOutputCheck").isSelected())) {
             await $("label:has(#debugOutputCheck)").click();
           }
+        }
+        // Log text has its own color, so the light theme is checked too.
+        if (theme === "dark" || theme === "light") {
+          const line = `[e2e] log contrast ${style}/${theme}`;
+          await browser.executeAsync((message, done) => {
+            window.__TAURI__.event
+              .emit("conversion-log", `${message}\n`)
+              .then(() => done());
+          }, line);
           await helper("deliverMenuAction", { action: "show-logs" });
           await $("#logsModal").waitForDisplayed({ timeout: 5_000 });
+          await browser.waitUntil(
+            () =>
+              browser.execute(
+                (text) =>
+                  document
+                    .getElementById("logsContent")
+                    .textContent.includes(text),
+                line,
+              ),
+            { timeoutMsg: "the log line never reached the logs window" },
+          );
           await waitForAnimationsToSettle();
           await runAxe(`logs/${style}/${theme}`);
           await browser.keys("Escape");
           await $("#logsModal").waitForDisplayed({ reverse: true });
+        }
+        if (theme === "dark") {
+          await openSettings();
           await $("#viewCreditsBtn").click();
           await $("#creditsModal").waitForDisplayed({ timeout: 5_000 });
           await waitForAnimationsToSettle();
@@ -2204,9 +2513,8 @@ describe("CONV2 main window", () => {
     }
 
     // Dynamic confirm dialog (trash-originals prompt) and the tour surfaces.
-    await browser.execute(() => document.getElementById("settingsBtn").focus());
-    await $("#settingsBtn").click();
-    await $("#settingsModal").waitForDisplayed();
+    await selectAppearance({ theme: "dark", style: "glass" });
+    await openSettings();
     await $("label:has(#moveOriginalToTrashOnSuccessCheck)").click();
     await $("#dynamicModal").waitForDisplayed({ timeout: 5_000 });
     await waitForAnimationsToSettle();
@@ -2253,10 +2561,7 @@ describe("CONV2 main window", () => {
     await browser.keys("Escape");
     await $("#setupWizardModal").waitForDisplayed({ reverse: true });
 
-    await browser.execute(() => {
-      document.documentElement.setAttribute("data-theme", "dark");
-      document.documentElement.setAttribute("data-ui-style", "glass");
-    });
+    await closeSettings();
     await $("#clearSelectedFilesBtn").click();
 
     const failing = surfaces.filter((surface) => surface.violations.length > 0);

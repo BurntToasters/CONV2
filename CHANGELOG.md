@@ -5,12 +5,31 @@
 
 | <img height="20" src="https://github.com/user-attachments/assets/340d360e-79b1-4c70-bfab-d944085f75df" /> Windows                                                                                                      | <img height="20" src="https://github.com/user-attachments/assets/42d7e887-4616-4e8c-b1d3-e44e01340f8c" /> macOS | <img height="20" src="https://github.com/user-attachments/assets/e0cc4f33-4516-408b-9c5c-be71a3ac316b" /> Linux                                                       |
 | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Setup:** [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-Win-x64-Setup.exe) / [arm64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-Win-arm64-Setup.exe) | **DMG:** [Universal](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-macOS-universal.dmg) / [arm64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-macOS-arm64.dmg) / [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-macOS-x64.dmg) | **AppImage:** [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-Linux-x86_64.AppImage)             |
-| <div align="center"><!--<a href="#"><img src="https://get.microsoft.com/images/en-us%20light.svg" width="150"/></a>--></div>                                                                                         | **ZIP:** [Universal](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-macOS-universal.zip) / [arm64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-macOS-arm64.zip) / [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-macOS-x64.zip) | **Flatpak sideload:** [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.1/CONV2-Linux-x64.flatpak)         |
+| **Setup:** [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.2/CONV2-Win-x64-Setup.exe) / [arm64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.2/CONV2-Win-arm64-Setup.exe) | **DMG:** [Universal](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.2/CONV2-macOS-universal.dmg) / [arm64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.2/CONV2-macOS-arm64.dmg) / [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.2/CONV2-macOS-x64.dmg) | **AppImage:** [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.2/CONV2-Linux-x86_64.AppImage)             |
+| <div align="center"><!--<a href="#"><img src="https://get.microsoft.com/images/en-us%20light.svg" width="150"/></a>--></div>                                                                                         | **ZIP:** [Universal](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.2/CONV2-macOS-universal.zip) / [arm64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.2/CONV2-macOS-arm64.zip) / [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.2/CONV2-macOS-x64.zip) | **Flatpak sideload:** [x64](https://github.com/BurntToasters/CONV2/releases/download/v2.0.0-beta.2/CONV2-Linux-x64.flatpak)         |
 
 ### ℹ️ Enjoying CONV2? Consider [❤️ Supporting Me! ❤️](https://rosie.run/support)
 
 ---
+
+## Changes in `v2.0.0-beta.2:`
+
+- **NEW - Cancel Update Downloads:** The update button changes to `Cancel download` while an update downloads, and shows the percentage.
+- **FFMPEG:** Updated the bundled FFmpeg from `9.0.2` to `9.1`.
+- **FFMPEG:** The app now includes the complete third-party notices of the FFmpeg build.
+- **Files:** The file picker and `Open with` now accept OGA, WMA, AIFF, AIF, ALAC, AC3, EAC3, DTS, AMR, APE and WV audio. Drag and drop already accepted these.
+- **File recovery:** The queue now shows a warning when an original was kept instead of moved to the Trash, and when the output drive is low on space. Before, these appeared only with debug output on.
+- **File recovery:** Hidden staging folders left by interrupted GIF conversions are now cleaned up.
+- **Linux:** In the Flatpak, `Trash Original on Success` now uses the desktop's Trash. Before, originals went to a private folder of the app and did not free space.
+- **UI:** Easier to read logs in the Light theme, and red, update and disabled Convert buttons in every theme.
+- **UI:** Text no longer keeps the old color after a theme switch.
+- **UI:** File cards and status messages no longer appear with a short delay.
+- **macOS:** Shortcut hints now show the Command key.
+- **CONV2 1:** The CONV2 1 update feed now points at `1.7.0`, which offers the guided upgrade to CONV2 2.
+- **Codebase:** FFmpeg is pinned in `.ffmpegrc` and downloaded from the public builder release.
+- **Codebase:** Release builds now check signing settings before they start.
+- **Testing:** CI now tests the bundled FFmpeg.
+- **Beta:** From the next beta on, only fixes, stabilization and optimization are planned.
 
 ## Changes in `v2.0.0-beta.1:`
 
@@ -45,6 +64,7 @@
 - **NEW - Animated WebP:** Added four animated WebP presets (`Best Quality`, `Quality`, `Balanced`, `Best Compression`), with their own tuning tab in advanced format settings for frame rate, max size, quality, and loop mode.
 - **NEW - Linux GPU Encoding:** Intel and AMD GPUs on Linux now encode through VAAPI instead of falling back to CPU. This needs the VA driver for your GPU (`intel-media-va-driver` or `mesa-va-drivers`) and `libva2`.
 - **NEW - Qualcomm GPU Encoding:** Added Qualcomm Media Foundation hardware encoding on Windows on Arm (Snapdragon). Output is 8-bit, so HDR sources are tone-mapped to SDR.
+- **NEW - Upgrade to CONV2 2:** CONV2 now offers a guided upgrade once CONV2 2 has a release for your system, after an update check, or from `Help > Upgrade to CONV2 2…` on macOS and Linux. It downloads nothing by itself and needs macOS 15 or later on a Mac.
 - **UI:** GPU encoders are now checked per codec on your system, and CONV2 falls back to CPU and tells you when one is missing or fails to start.
 - **UI:** GIF and WebP presets no longer upscale small sources or duplicate frames. The frame rate is capped at the source's rate and the size only shrinks.
 - **UI:** The GIF frame rate is now capped at `50` fps, since browsers misplay GIF frames above that.

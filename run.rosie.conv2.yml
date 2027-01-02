@@ -116,6 +116,8 @@ modules:
       - install -Dm644 resources/ffmpeg/NOTICE.txt /app/lib/CONV2/ffmpeg/NOTICE.txt
       - install -Dm644 resources/ffmpeg/ffmpeg_license.txt /app/lib/CONV2/ffmpeg/LICENSE.txt
       - install -Dm644 resources/ffmpeg/SOURCE_OFFER.txt /app/lib/CONV2/ffmpeg/SOURCE_OFFER.txt
+      - install -Dm644 resources/ffmpeg/linux/x64/THIRD-PARTY-NOTICES.txt /app/lib/CONV2/ffmpeg/THIRD-PARTY-NOTICES-x64.txt
+      - install -Dm644 resources/ffmpeg/linux/arm64/THIRD-PARTY-NOTICES.txt /app/lib/CONV2/ffmpeg/THIRD-PARTY-NOTICES-arm64.txt
       - install -Dm644 resources/ffmpeg/checksums.json /app/lib/CONV2/ffmpeg/checksums.json
       - install -Dm644 run.rosie.conv2.desktop /app/share/applications/run.rosie.conv2.desktop
       - install -Dm644 run.rosie.conv2.metainfo.xml /app/share/metainfo/run.rosie.conv2.metainfo.xml

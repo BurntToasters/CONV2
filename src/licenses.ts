@@ -63,7 +63,7 @@ export const buildLicenseEntries = (
       name: 'FFmpeg',
       license: 'GPL-2.0-or-later',
       link: 'https://ffmpeg.org/',
-      note: 'Bundled GPL builds of ffmpeg and ffprobe with x264, x265, vid.stab, LAME, libass, FreeType and other libraries linked in. Full list and notices: ffmpeg/NOTICE.txt. License text: ffmpeg/LICENSE.txt. Source offer: ffmpeg/SOURCE_OFFER.txt.',
+      note: 'Bundled GPL builds of ffmpeg and ffprobe with x264, x265, vid.stab, LAME, libass, FreeType and other libraries linked in. Full list and notices: ffmpeg/NOTICE.txt, ffmpeg/THIRD-PARTY-NOTICES-x64.txt and ffmpeg/THIRD-PARTY-NOTICES-arm64.txt. License text: ffmpeg/LICENSE.txt. Source offer: ffmpeg/SOURCE_OFFER.txt.',
       isSpecial: true,
     },
     {
@@ -81,8 +81,8 @@ export const buildLicenseEntries = (
     {
       name: 'FFmpeg binaries',
       license: 'GPL-2.0-or-later',
-      link: 'https://github.com/BurntToasters/ffmpeg-static-builds/releases/tag/ffmpeg-v9.0.2',
-      note: 'FFmpeg 9.0.2 GPL binaries for Windows, macOS, and Linux. FFmpeg source is at the linked release. Build scripts and library sources are listed in ffmpeg/SOURCE_OFFER.txt.',
+      link: 'https://github.com/BurntToasters/ffmpeg_osx-builder/releases/tag/v9.1',
+      note: 'FFmpeg 9.1 GPL binaries for Windows, macOS, and Linux. FFmpeg source is in the ffmpeg_src folder at the linked release tag. Build scripts and library sources are listed in ffmpeg/SOURCE_OFFER.txt.',
       isSpecial: true,
     },
     {

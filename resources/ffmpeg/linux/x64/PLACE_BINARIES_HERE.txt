@@ -2,6 +2,6 @@ Place Linux x64 FFmpeg binaries here:
 - ffmpeg
 - ffprobe
 
-Build from: https://github.com/BurntToasters/ffmpeg-static-builds
-Version: FFmpeg 9.0.2 (GPL static)
+Build from: https://github.com/BurntToasters/ffmpeg_osx-builder
+Version: FFmpeg 9.1 (GPL static)
 Ensure execute permissions: chmod +x ffmpeg ffprobe

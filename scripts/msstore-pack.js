@@ -411,11 +411,15 @@ export function main(argv = process.argv.slice(2), env = process.env) {
   if (process.platform !== "win32") throw new Error(nonWindowsMessage());
   const { arch, allowPrerelease } = parseArgs(argv);
   const tauriConf = readJson(TAURI_CONF);
-  Object.assign(
-    tauriConf.bundle.resources,
-    readJson(path.join(srcTauriDir, "tauri.notices.conf.json")).bundle
-      .resources,
-  );
+  for (const overlay of [
+    "tauri.windows.conf.json",
+    "tauri.notices.conf.json",
+  ]) {
+    Object.assign(
+      tauriConf.bundle.resources,
+      readJson(path.join(srcTauriDir, overlay)).bundle.resources,
+    );
+  }
   const version = toStoreVersion(tauriConf.version, { allowPrerelease });
   const identity = readStoreEnv(env);
   const makeappx = locateMakeappx();

@@ -99,7 +99,7 @@ export function e2eSettings({ outputDirectory, useSystemFfmpeg = false }) {
     moveOriginalToTrashOnSuccess: false,
     setupWizardCompleted: true,
     showAdvancedPresets: true,
-    // CI has no bundled FFmpeg payload, so the suite uses the system one.
+    // True only when no real sidecar was staged; CI downloads the bundled one.
     useSystemFfmpeg,
   };
 }

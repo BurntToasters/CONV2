@@ -1158,7 +1158,8 @@ fn current_gates() -> Gates {
     Gates {
         disabled: updates_disabled(),
         packaged: e2e_override(|config| config.is_packaged).unwrap_or_else(is_packaged),
-        flatpak: e2e_override(|config| config.is_flatpak).unwrap_or_else(flatpak_build),
+        flatpak: e2e_override(|config| config.is_flatpak)
+            .unwrap_or_else(crate::platform::flatpak_build),
     }
 }
 
@@ -1208,7 +1209,6 @@ fn submit_finish_install(version: String, outcome: InstallOutcome) {
     });
 }
 
-/// The engine's current payload; the answer every command returns.
 pub fn replay_state() {
     let payload = current_payload();
     if payload.message.is_some() || payload.phase == UpdatePhase::Downloaded {
@@ -1216,6 +1216,7 @@ pub fn replay_state() {
     }
 }
 
+/// The engine's current payload; the answer every command returns.
 fn current_payload() -> UpdateStatePayload {
     request(|reply| Command::CurrentState { reply }).unwrap_or_else(idle_payload)
 }
@@ -1273,7 +1274,7 @@ fn read_settings() -> (UpdateChannel, bool) {
     (settings.update_channel, settings.auto_check_updates)
 }
 
-// ── platform answers (platform.rs exposes distribution_channel only) ──────
+// ── platform answers (channel and Flatpak checks live in platform.rs) ──────
 
 /// v1's CONV2_DISABLE_UPDATES kill switch.
 /// Store builds and the env switch both turn the updater off.
@@ -1286,11 +1287,6 @@ fn updates_disabled_by_env() -> bool {
         std::env::var("CONV2_DISABLE_UPDATES").as_deref(),
         Ok("1") | Ok("true")
     )
-}
-
-fn flatpak_build() -> bool {
-    std::env::var_os("FLATPAK_ID").is_some_and(|id| !id.is_empty())
-        || std::path::Path::new("/.flatpak-info").exists()
 }
 
 fn is_packaged() -> bool {
@@ -1797,7 +1793,7 @@ fn silent_check_allowed() -> bool {
         return false;
     }
     // Flatpak gets the manual-check notice only, as v1 skipped it silently.
-    if e2e_override(|config| config.is_flatpak).unwrap_or_else(flatpak_build) {
+    if e2e_override(|config| config.is_flatpak).unwrap_or_else(crate::platform::flatpak_build) {
         return false;
     }
     read_settings().1

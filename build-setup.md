@@ -39,8 +39,8 @@ are `build:mac:arm64:prepared` and `build:mac:x64:prepared`; run the matching
 FFmpeg and FFprobe binaries must be thin for their target. Every public
 installer is named `CONV2-macOS-{arm64,x64,universal}.{dmg,zip}`.
 
-The Mac App Store is not part of 2.0. It is tracked in
-[docs/ROADMAP.md](docs/ROADMAP.md).
+There is no Mac App Store build; it is cancelled (see
+[docs/ROADMAP.md](docs/ROADMAP.md)).
 
 macOS signing builds normalize legacy CONV2 1 `.env` names automatically via
 `scripts/macos-signing-env.mjs` (`APPLE_APP_SPECIFIC_PASSWORD` ->
@@ -61,9 +61,9 @@ listed in `.env.example` without renaming.
 - The Flatpak (`run.rosie.conv2`) uses the GNOME 51 runtime
   (`org.gnome.Platform//51`) and the matching 26.08 SDK extensions.
 - Public releases ship x64 only (`npm run release:linux:x64`): an AppImage and
-  a Flatpak sideload bundle. The arm64 wiring (`release:linux:arm64`,
-  `build:linux:arm64`) stays for future use and is not part of the release
-  matrix.
+  a Flatpak sideload bundle. Linux arm64 is on indefinite hold: the scripts
+  (`release:linux:arm64`, `build:linux:arm64`) and the arm64 FFmpeg payload
+  exist, but nothing is published.
 
 For each public AppImage, retain the authenticated build-machine inventory of
 Tauri bundling helpers, their source revisions and SHA-256 digests with the
@@ -87,26 +87,47 @@ Tauri ships two `externalBin` sidecars next to the CONV2 executable:
 `src-tauri/binaries/` under Tauri's `<name>-<target-triple>` names after
 verifying every source binary.
 
-FFmpeg binaries are never committed. `npm run get:ffmpeg` downloads them from
-`FFMPEG_DL_SERVER` (see `.env.example`) into `resources/ffmpeg/`, and they are
+FFmpeg binaries are never committed. `npm run get:ffmpeg` downloads the release
+pinned in the root file `.ffmpegrc` into `resources/ffmpeg/`, and they are
 verified against `resources/ffmpeg/checksums.json`. The universal macOS sidecar
 is merged with `lipo`. `workspace:bootstrap` (and so every `release:*` command)
-runs `npm run ffmpeg:ensure`, which fetches only the missing host targets, so
-each release machine needs `FFMPEG_DL_SERVER` in `.env` and 7-Zip (`7zz` or
-`7z` on `PATH`, or the default 7-Zip install on Windows).
+runs `npm run ffmpeg:ensure`, which fetches only the missing host targets. No
+`.env` variable is needed, but 7-Zip is (`7zz` or `7z` on `PATH`, or the default
+7-Zip install on Windows). Use 7-Zip 23 or newer: p7zip cannot extract the ARM64
+filter some archives use (on macOS, `brew install sevenzip`).
 
-When the FFmpeg builder publishes new binaries, run `npm run get:ffmpeg:update`.
-The preview stores the six target pairs in a private review directory and
-prints their SHA-256 manifest. Compare all twelve digests with the builder's
-published values. Run the printed `--confirm-digests=<manifest-sha256>` command
-to verify and install precisely those reviewed bytes. Commit the manifest and
-matching source/notice records together.
+`.ffmpegrc` has two keys:
+
+- `version`: the FFmpeg version, digits separated by dots.
+- `url`: the `https://` download location. A GitHub repository link
+  (`https://github.com/<owner>/<repo>`) uses the release tag `v<version>`. A
+  `/releases/tag/<tag>` link uses that tag. Any other `https://` link is a
+  folder that holds the archives.
+
+To update FFmpeg:
+
+1. Edit `.ffmpegrc`.
+2. Run `npm run get:ffmpeg:update`. The preview stores the six target pairs in a
+   private review directory and prints their SHA-256 manifest.
+3. Compare all twelve hashes with the builder's published values, and read the
+   license notices the preview names.
+4. Run the printed `--confirm-digests=<manifest-sha256>` command to verify and
+   install precisely those reviewed bytes, together with each target's
+   `THIRD-PARTY-NOTICES.txt`.
+5. Update the version text in `resources/ffmpeg/NOTICE.txt`,
+   `resources/ffmpeg/SOURCE_OFFER.txt`, `resources/ffmpeg/README.md` and
+   `src/licenses.ts`. `npm run ffmpeg:check` fails until all four name the
+   pinned version.
+
+Commit `.ffmpegrc`, the manifest, the six `THIRD-PARTY-NOTICES.txt` files and the
+source and notice records together.
 
 `npm run prepare:rust-tests` (development and CI) writes non-functional FFmpeg
 stubs when FFmpeg is absent. `build.rs` re-hashes the prepared sidecars and
 fails release-profile builds that contain stubs, and `scripts/gpg-sign.js`
-refuses to sign them. `CONV2_ALLOW_STUB_SIDECARS=1` exists only for the CI
-compile smoke and is rejected for stable releases.
+refuses to sign them. `CONV2_ALLOW_STUB_SIDECARS=1` lets a local
+release-profile build accept stubs. CI does not use it (it builds with the
+pinned FFmpeg), and stable releases reject it.
 
 ## Updater signing key
 
@@ -149,9 +170,9 @@ with E2E enabled in protected CI or a clean proving checkout.
 
 If `npm run release:prepare` was run separately and succeeded, use the matching
 `release:win:resume`, `release:mac:resume`, or `release:linux:x64:resume`.
-Resume still runs the branch and upstream preflight and refuses sessions from a
-different commit, version, lockfile, platform, architecture, or toolchain, and
-sessions older than 24 hours.
+Resume still runs the branch, upstream, signing variable, and CONV2 1 feed
+preflight and refuses sessions from a different commit, version, lockfile,
+platform, architecture, or toolchain, and sessions older than 24 hours.
 
 For a beta recovery where one platform already built the same version before
 the release branch advanced, pass `--skip-check` to bypass only the draft's

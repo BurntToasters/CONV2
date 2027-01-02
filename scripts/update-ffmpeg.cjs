@@ -5,13 +5,27 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { execFileSync } = require("node:child_process");
-const { REQUIRED_BINARIES, computeSha256 } = require("./check-ffmpeg.cjs");
+const {
+  REQUIRED_BINARIES,
+  THIRD_PARTY_NOTICE,
+  computeSha256,
+  normalizeArch,
+  normalizePlatform,
+  thirdPartyNoticeProblem,
+} = require("./check-ffmpeg.cjs");
+const {
+  FILE_NAME,
+  loadFfmpegSource,
+  reportsVersion,
+} = require("./ffmpeg-source.cjs");
 
-const resources = path.resolve(__dirname, "../resources");
+const root = path.resolve(__dirname, "..");
+const resources = path.join(root, "resources");
 const live = path.join(resources, "ffmpeg");
 const reviews = path.join(resources, ".ffmpeg-reviews");
 const previous = path.join(resources, ".ffmpeg-previous");
 const manifestName = "checksums.json";
+const versionName = "version.txt";
 
 /** @param {string} directory */
 function manifestDigest(directory) {
@@ -35,25 +49,109 @@ function run(workspace, script, args) {
   );
 }
 
+/** Each target's notice must describe the binaries of this exact set.
+ * @param {string} notices @param {any} manifest
+ */
+function checkNotices(notices, manifest) {
+  for (const [platform, arches] of Object.entries(REQUIRED_BINARIES)) {
+    for (const arch of Object.keys(arches)) {
+      const binaries = manifest[platform + ":" + arch]?.binaries ?? {};
+      const problem = thirdPartyNoticeProblem(
+        path.join(notices, `${platform}-${arch}`, THIRD_PARTY_NOTICE),
+        platform,
+        arch,
+        { ffmpeg: binaries.ffmpeg?.sha256, ffprobe: binaries.ffprobe?.sha256 },
+      );
+      if (problem)
+        throw new Error(
+          `${THIRD_PARTY_NOTICE} for ${platform}:${arch} ${problem}.`,
+        );
+    }
+  }
+}
+
+/** The fetched host binary must report the pinned version.
+ * @param {string} candidate @param {string} version
+ */
+function checkHostVersion(candidate, version) {
+  const platform = normalizePlatform(process.platform);
+  const arch = normalizeArch(process.arch);
+  if (!platform || !arch || !REQUIRED_BINARIES[platform]?.[arch]) {
+    console.warn("This host cannot run the fetched set: version not checked.");
+    return;
+  }
+  const binary = path.join(
+    candidate,
+    platform,
+    arch,
+    path.basename(REQUIRED_BINARIES[platform][arch].ffmpeg),
+  );
+  const output = execFileSync(binary, ["-version"], {
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  if (!reportsVersion(output, version)) {
+    throw new Error(
+      `${FILE_NAME} pins FFmpeg ${version}, but the ${platform}:${arch} binary reports: ` +
+        output.split(/\r?\n/)[0],
+    );
+  }
+  console.log(`The ${platform}:${arch} binary reports FFmpeg ${version}.`);
+}
+
 function preview() {
   const workspace = fs.mkdtempSync(path.join(reviews, ".fetch-"));
   const candidate = path.join(workspace, "resources", "ffmpeg");
+  const fetched = path.join(workspace, "notices");
   try {
     fs.mkdirSync(path.join(workspace, "scripts"));
     fs.mkdirSync(candidate, { recursive: true });
-    for (const script of ["get-ffmpeg.cjs", "check-ffmpeg.cjs"]) {
+    for (const script of [
+      "get-ffmpeg.cjs",
+      "check-ffmpeg.cjs",
+      "ffmpeg-source.cjs",
+    ]) {
       fs.copyFileSync(
         path.join(__dirname, script),
         path.join(workspace, "scripts", script),
       );
     }
-    run(workspace, "get-ffmpeg.cjs", ["--all", "--allow-unverified"]);
+    fs.copyFileSync(
+      path.join(root, FILE_NAME),
+      path.join(workspace, FILE_NAME),
+    );
+    const source = loadFfmpegSource(workspace);
+    run(workspace, "get-ffmpeg.cjs", [
+      "--all",
+      "--allow-unverified",
+      "--keep-notices",
+      fetched,
+    ]);
     run(workspace, "check-ffmpeg.cjs", ["--all", "--generate-checksums"]);
     run(workspace, "check-ffmpeg.cjs", ["--all", "--require-checksums"]);
+    checkHostVersion(candidate, source.version);
+    checkNotices(
+      fetched,
+      JSON.parse(fs.readFileSync(path.join(candidate, manifestName), "utf8")),
+    );
     const digest = manifestDigest(candidate);
     const reviewed = path.join(reviews, digest);
     if (!fs.existsSync(reviewed)) fs.renameSync(candidate, reviewed);
+    const notices = path.join(reviewed, "notices");
+    fs.rmSync(notices, { recursive: true, force: true });
+    if (fs.existsSync(fetched)) {
+      fs.writeFileSync(path.join(fetched, versionName), source.version + "\n");
+      fs.renameSync(fetched, notices);
+    }
     console.log(fs.readFileSync(path.join(reviewed, manifestName), "utf8"));
+    if (fs.existsSync(notices)) {
+      console.log(`Read the license notices: ${path.relative(root, notices)}`);
+    }
+    console.log(
+      source.reportUrl
+        ? "All archives already matched the release's build report (SHA-256)."
+        : "This source has no build report: archives were not checked against one.",
+    );
     console.log(
       "Compare all twelve hashes with the builder, then apply this exact set:",
     );
@@ -62,6 +160,23 @@ function preview() {
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true });
   }
+}
+
+/** Notices outlive the consumed review until a maintainer has read them.
+ * @param {string} reviewed
+ */
+function keepNotices(reviewed) {
+  const notices = path.join(reviewed, "notices");
+  if (!fs.existsSync(notices)) return;
+  const version = fs
+    .readFileSync(path.join(notices, versionName), "utf8")
+    .trim();
+  if (!/^\d+(?:\.\d+)*$/.test(version))
+    throw new Error(`Unreadable version beside the notices: ${notices}`);
+  const kept = path.join(reviews, `notices-${version}`);
+  fs.rmSync(kept, { recursive: true, force: true });
+  fs.renameSync(notices, kept);
+  console.log(`License notices kept at ${path.relative(root, kept)}`);
 }
 
 /** @param {string} digest */
@@ -73,14 +188,17 @@ function apply(digest) {
   if (createHash("sha256").update(bytes).digest("hex") !== digest)
     throw new Error("Reviewed manifest changed.");
   const manifest = JSON.parse(bytes.toString("utf8"));
+  const notices = path.join(reviewed, "notices");
+  checkNotices(notices, manifest);
   const managed = new Set([
     "checksums.json",
-    ...Object.values(REQUIRED_BINARIES).flatMap((arches) =>
-      Object.values(arches).flatMap((pair) =>
-        Object.values(pair).map((file) =>
+    ...Object.entries(REQUIRED_BINARIES).flatMap(([platform, arches]) =>
+      Object.entries(arches).flatMap(([arch, pair]) => [
+        path.join(platform, arch, THIRD_PARTY_NOTICE),
+        ...Object.values(pair).map((file) =>
           path.normalize(file.slice("resources/ffmpeg/".length)),
         ),
-      ),
+      ]),
     ),
   ]);
   const stage = fs.mkdtempSync(path.join(resources, ".ffmpeg-install-"));
@@ -104,6 +222,10 @@ function apply(digest) {
             throw new Error(`Reviewed bytes changed: ${file}`);
           }
         }
+        fs.copyFileSync(
+          path.join(notices, `${platform}-${arch}`, THIRD_PARTY_NOTICE),
+          path.join(stage, platform, arch, THIRD_PARTY_NOTICE),
+        );
       }
     }
     fs.writeFileSync(path.join(stage, manifestName), bytes);
@@ -115,6 +237,7 @@ function apply(digest) {
       throw error;
     }
     fs.rmSync(previous, { recursive: true });
+    keepNotices(reviewed);
     fs.rmSync(reviewed, { recursive: true });
   } finally {
     fs.rmSync(stage, { recursive: true, force: true });

@@ -367,6 +367,9 @@ pub struct QueueItemSnapshot {
     pub output_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub used_cpu_fallback: Option<bool>,
+    /// Non-fatal notices for this file (paths redacted).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// `QueueSnapshot` from v1's shared/appContract.ts: the full batch state,

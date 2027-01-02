@@ -1,5 +1,5 @@
-FFmpeg 9.0.2 license texts
-==========================
+FFmpeg 9.1 license texts
+========================
 
 The ffmpeg and ffprobe programs in this application are distributed under
 GPL-2.0-or-later. NOTICE.txt lists every library linked into them and its

@@ -5,6 +5,7 @@ export interface QueueSummaryItem {
   fileName?: string;
   error?: string | null;
   usedCpuFallback?: boolean | null;
+  warning?: string | null;
 }
 
 export interface QueueSummaryInput {
@@ -91,11 +92,10 @@ export const summarizeQueueForUiStatus = (
 
   if (total <= 1) {
     const item = input.items[0];
-    if (item?.status === 'done' && item.usedCpuFallback) {
-      return {
-        type: 'warning',
-        message: 'Conversion complete. GPU unavailable; retried with CPU.',
-      };
+    if (item?.status === 'done' && (item.usedCpuFallback || item.warning)) {
+      const fallback = item.usedCpuFallback ? ' GPU unavailable; retried with CPU.' : '';
+      const note = item.warning ? ` ${item.warning}` : '';
+      return { type: 'warning', message: `Conversion complete.${fallback}${note}` };
     }
     if (item?.status === 'done') {
       return { type: 'success', message: 'Conversion complete!' };
@@ -117,6 +117,11 @@ export const summarizeQueueForUiStatus = (
     return { type: 'warning', message: notification.body };
   }
   if (failed === 0 && done === total) {
+    const warned = input.items.filter((item) => item.warning).length;
+    if (warned > 0) {
+      const note = warned === 1 ? '1 file has a warning.' : `${warned} files have a warning.`;
+      return { type: 'warning', message: `${notification.body} ${note}` };
+    }
     if (cpuFallback > 0) {
       return {
         type: 'warning',

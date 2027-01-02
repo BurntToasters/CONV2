@@ -9,6 +9,15 @@ import {
   isIgnorableReleaseDirtyPath,
   porcelainPaths,
 } from "./release-session.js";
+import {
+  normalizeMacosSigningEnv,
+  notarizationArgs,
+  resolveMacosSigningIdentity,
+} from "./macos-signing-env.mjs";
+import {
+  assertLegacySourceRelease,
+  readLegacyFeedConfig,
+} from "./legacy-v1-feed.js";
 
 const require = createRequire(import.meta.url);
 const {
@@ -20,6 +29,19 @@ const { assertStableReleaseOverridesAllowed } = require("./release-policy.cjs");
 const CI_GATE_CHECK = "ci-gate";
 const RELEASE_PROOF_EVENTS = new Set(["push", "workflow_dispatch"]);
 const CI_WORKFLOW_PATH = ".github/workflows/ci.yml";
+// Same forms as resolveExpectedGpgSigner in verify-release-draft.js.
+const GPG_KEY_ID_FORMAT =
+  /^(?:0x)?(?:[0-9a-f]{8,16}|[0-9a-f]{40}|[0-9a-f]{64})$/i;
+const WINDOWS_SIGNING_VARIABLES = [
+  "AZURE_CLIENT_ID",
+  "AZURE_TENANT_ID",
+  "AZURE_CLIENT_SECRET",
+  "AZURE_ARTIFACT_SIGNING_ENDPOINT",
+  "AZURE_ARTIFACT_SIGNING_ACCOUNT",
+  "AZURE_ARTIFACT_SIGNING_PROFILE",
+  "AZURE_ARTIFACT_SIGNING_PUBLISHER",
+  "AZURE_ARTIFACT_SIGNING_PUBLISHER_DN",
+];
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(scriptDir, "..");
@@ -144,6 +166,75 @@ function assertHostedCiPassed({ sha, owner, repo, api, log = console }) {
   return { verified: false };
 }
 
+function macSigningProblems(env, findIdentities) {
+  const { env: mac } = normalizeMacosSigningEnv(env);
+  const identity = "APPLE_SIGNING_IDENTITY (or CSC_NAME) / APPLE_TEAM_ID";
+  const problems = [];
+  if (!mac.APPLE_SIGNING_IDENTITY && !mac.APPLE_TEAM_ID) {
+    problems.push(`${identity}: neither is set`);
+  } else {
+    try {
+      resolveMacosSigningIdentity(mac, { platform: "darwin", findIdentities });
+    } catch {
+      // The resolver's message can contain the team ID; do not forward it.
+      problems.push(
+        `${identity}: no single usable code-signing identity in the keychain ` +
+          "(over SSH, run npm run mac:ssh:keychain first)",
+      );
+    }
+  }
+  if (!notarizationArgs(mac)) {
+    problems.push(
+      "macOS notarization is incomplete: set APPLE_ID, APPLE_PASSWORD and " +
+        "APPLE_TEAM_ID, or APPLE_API_KEY, APPLE_API_ISSUER and APPLE_API_KEY_PATH",
+    );
+  }
+  return problems;
+}
+
+/** Every signing problem on this system. Messages name variables, never values. */
+function signingProblems({ env, platform, findIdentities }) {
+  const blank = (name) => !String(env[name] ?? "").trim();
+  const problems = [];
+  if (blank("TAURI_SIGNING_PRIVATE_KEY")) {
+    problems.push("TAURI_SIGNING_PRIVATE_KEY is not set");
+  }
+  // gpg-sign.js refuses an empty passphrase and does not trim it.
+  if (!env.GPG_PASSPHRASE) problems.push("GPG_PASSPHRASE is not set");
+  if (blank("GPG_KEY_ID")) {
+    problems.push("GPG_KEY_ID is not set");
+  } else if (!GPG_KEY_ID_FORMAT.test(env.GPG_KEY_ID.trim())) {
+    problems.push(
+      "GPG_KEY_ID must be a hexadecimal key ID or fingerprint (optional 0x, " +
+        "then 8 to 16, 40 or 64 digits), not an email or name",
+    );
+  }
+  if (platform === "win32" && env.SKIP_WIN_CODESIGN?.trim() !== "1") {
+    for (const name of WINDOWS_SIGNING_VARIABLES.filter(blank)) {
+      problems.push(`${name} is not set`);
+    }
+  }
+  if (platform === "darwin") {
+    problems.push(...macSigningProblems(env, findIdentities));
+  }
+  return problems;
+}
+
+/** The release named by legacy-v1-feed.json must be published and stable. */
+function assertLegacyFeedSource({ sourceTag, owner, repo, api }) {
+  try {
+    const release = api(
+      "GET",
+      `/repos/${owner}/${repo}/releases/tags/${sourceTag}`,
+    );
+    assertLegacySourceRelease(release, sourceTag);
+  } catch (error) {
+    throw new Error(
+      `legacy-v1-feed.json sourceTag ${sourceTag} is not usable: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
 function runPreflight({
   git: runGit = git,
   github = githubCli,
@@ -153,12 +244,37 @@ function runPreflight({
   platform = process.platform,
   version = String(packageJson.version ?? ""),
   assertZstd = assertZstdRunnable,
+  build = false,
+  findIdentities,
+  legacySourceTag = () => readLegacyFeedConfig(root).sourceTag,
 } = {}) {
   // macOS updater archives need the zstd CLI; fail before any mac build starts.
   if (platform === "darwin") {
     assertZstd();
   }
   assertStableReleaseOverridesAllowed(env, version);
+
+  // Local build checks run before any git or network call.
+  let sourceTag = "";
+  if (build) {
+    const problems = signingProblems({ env, platform, findIdentities });
+    try {
+      sourceTag = legacySourceTag();
+    } catch (error) {
+      problems.push(
+        `legacy-v1-feed.json could not be used: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    if (problems.length > 0) {
+      throw new Error(`fix these before building:\n- ${problems.join("\n- ")}`);
+    }
+    if (env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD === undefined) {
+      log.warn(
+        "WARNING: TAURI_SIGNING_PRIVATE_KEY_PASSWORD is not set; " +
+          "an encrypted updater key needs it.",
+      );
+    }
+  }
 
   const expectedBranch = expectedReleaseBranch(version);
   const branch = runGit(["branch", "--show-current"]);
@@ -206,6 +322,9 @@ function runPreflight({
   }
 
   const { owner, repo } = repositoryTarget(env);
+  if (build) {
+    assertLegacyFeedSource({ sourceTag, owner, repo, api: github.githubApi });
+  }
   const ci = assertHostedCiPassed({
     sha: head,
     owner,
@@ -231,7 +350,11 @@ function isDirectExecution() {
 
 if (isDirectExecution()) {
   try {
-    runPreflight();
+    const args = process.argv.slice(2);
+    if (args.some((arg) => arg !== "--build")) {
+      throw new Error("Unknown argument; the only flag is --build.");
+    }
+    runPreflight({ build: args.includes("--build") });
   } catch (error) {
     console.error(
       `release-preflight: FAILED: ${error instanceof Error ? error.message : String(error)}`,

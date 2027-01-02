@@ -45,18 +45,19 @@ function runNode(scriptName, args) {
 
 function main() {
   const args = releaseArgs(process.argv.slice(2));
-  if (runNode("check-ffmpeg.cjs", ["--require-checksums", ...args]) === 0) {
-    return 0;
+  // Stale version text cannot be fixed by downloading, so it is checked last.
+  const strict = ["--require-checksums", ...args];
+  const payload = ["--skip-version-docs", ...strict];
+  if (runNode("check-ffmpeg.cjs", payload) !== 0) {
+    console.error(
+      "[release-ffmpeg] Checksum verification failed. Downloading FFmpeg and re-checking.",
+    );
+    const downloadStatus = runNode("get-ffmpeg.cjs", args);
+    if (downloadStatus !== 0) {
+      return downloadStatus;
+    }
   }
-
-  console.error(
-    "[release-ffmpeg] Checksum verification failed. Downloading FFmpeg and re-checking.",
-  );
-  const downloadStatus = runNode("get-ffmpeg.cjs", args);
-  if (downloadStatus !== 0) {
-    return downloadStatus;
-  }
-  return runNode("check-ffmpeg.cjs", ["--require-checksums", ...args]);
+  return runNode("check-ffmpeg.cjs", strict);
 }
 
 if (require.main === module) {

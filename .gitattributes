@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# Upstream bytes, bound by hash; never normalize or diff them.
+resources/ffmpeg/**/THIRD-PARTY-NOTICES.txt -text -diff linguist-generated

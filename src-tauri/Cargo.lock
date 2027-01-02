@@ -613,8 +613,9 @@ dependencies = [
 
 [[package]]
 name = "conv2"
-version = "2.0.0-beta.1"
+version = "2.0.0-beta.2"
 dependencies = [
+ "gio",
  "libc",
  "minisign-verify 0.2.5",
  "objc2",

@@ -2,5 +2,5 @@ Place Windows x64 FFmpeg binaries here:
 - ffmpeg.exe
 - ffprobe.exe
 
-Build from: https://github.com/BurntToasters/ffmpeg-static-builds
-Version: FFmpeg 9.0.2 (GPL static)
+Build from: https://github.com/BurntToasters/ffmpeg_osx-builder
+Version: FFmpeg 9.1 (GPL static)

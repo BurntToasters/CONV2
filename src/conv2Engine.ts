@@ -97,6 +97,9 @@ let checkUpdateDefaultHTML = '';
 let updateDownloadInProgress = false;
 let updateAvailablePending = false;
 let updateReadyToInstall = false;
+let updateCancelPending = false;
+// Mirrors CANCELLED_MESSAGE in src-tauri/src/updater.rs.
+const UPDATE_CANCELLED_MESSAGE = 'Update download cancelled.';
 let ffmpegInstalled = true;
 let cancelRequested = false;
 let closeDynamicModal: (() => void) | null = null;
@@ -699,8 +702,6 @@ const renderGpuCapabilityMatrix = (
       const status = document.createElement('span');
       const available = !!entry?.available;
       status.className = `gpu-status ${available ? 'available' : 'unavailable'}`;
-      status.setAttribute('role', 'status');
-      status.setAttribute('aria-label', available ? 'Available' : 'Unavailable');
       const icon = document.createElement('span');
       icon.className = 'gpu-status-icon';
       icon.setAttribute('aria-hidden', 'true');
@@ -1102,6 +1103,12 @@ const getCheckingUpdateButtonHTML = (): string =>
 const getDownloadingUpdateButtonHTML = (percent?: number): string => {
   const suffix = typeof percent === 'number' ? ` ${Math.round(percent)}%` : '';
   return `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="12 5 12 19"/><polyline points="19 12 12 19 5 12"/></svg>Downloading...${suffix}`;
+};
+
+const getCancelDownloadButtonHTML = (percent?: number): string => {
+  const suffix = typeof percent === 'number' ? ` ${Math.round(percent)}%` : '';
+  // The percentage stays out of the accessible name so progress is not announced.
+  return `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg><span>Cancel download<span aria-hidden="true">${suffix}</span></span>`;
 };
 
 const getInstallUpdateButtonHTML = (): string =>
@@ -1569,6 +1576,18 @@ const init = async () => {
   document.documentElement.dataset.appReady = 'true';
 };
 
+const applyShortcutLabels = (platform: string): void => {
+  if (platform !== 'darwin') return;
+  document.querySelectorAll<HTMLElement>('[data-mod-key]').forEach((key) => {
+    const symbol = document.createElement('span');
+    symbol.setAttribute('role', 'img');
+    symbol.setAttribute('aria-label', 'Command');
+    symbol.textContent = '\u2318';
+    key.replaceChildren(symbol);
+  });
+  elements.settingsBtn.title = 'Settings (\u2318,)';
+};
+
 const checkPlatform = async () => {
   currentPlatform = await api.getPlatform();
   currentArch = await api.getArch();
@@ -1577,6 +1596,7 @@ const checkPlatform = async () => {
     platform: currentPlatform,
     customTitleBar: currentPlatform === 'darwin' || currentPlatform === 'win32',
   });
+  applyShortcutLabels(currentPlatform);
   const appleOption =
     elements.gpuManualVendorSelect.querySelector<HTMLOptionElement>('option[value="apple"]');
   if (appleOption) {
@@ -1822,12 +1842,37 @@ const updateUiStyleSwitcher = () => {
   });
 };
 
+let themeSwitchFrame = 0;
+let themeSwitchTimer = 0;
+
+const endThemeSwitch = (): void => {
+  cancelAnimationFrame(themeSwitchFrame);
+  window.clearTimeout(themeSwitchTimer);
+  document.documentElement.removeAttribute('data-theme-switching');
+};
+
+const setThemeAttributes = (theme: string, uiStyle?: 'glass' | 'flat'): void => {
+  const root = document.documentElement;
+  const sameStyle = !uiStyle || root.getAttribute('data-ui-style') === uiStyle;
+  if (sameStyle && root.getAttribute('data-theme') === theme) return;
+
+  endThemeSwitch();
+  root.setAttribute('data-theme-switching', 'true');
+  root.setAttribute('data-theme', theme);
+  if (uiStyle) root.setAttribute('data-ui-style', uiStyle);
+  // Flush styles while transitions are still off.
+  void root.offsetHeight;
+  themeSwitchFrame = requestAnimationFrame(() => {
+    themeSwitchFrame = requestAnimationFrame(endThemeSwitch);
+  });
+  // Hidden windows may never run animation frames.
+  themeSwitchTimer = window.setTimeout(endThemeSwitch, 200);
+};
+
 const applyTheme = async () => {
   const themeAttr = await resolveActiveThemeAttribute();
-  document.documentElement.setAttribute('data-theme', themeAttr);
-
   const style = settings.interfaceStyle === 'flat' ? 'flat' : 'glass';
-  document.documentElement.setAttribute('data-ui-style', style);
+  setThemeAttributes(themeAttr, style);
 
   // Pre-paint theme for the next launch; public/theme-init.js reads these.
   try {
@@ -1844,7 +1889,7 @@ const applyTheme = async () => {
   if (!themeListenerRegistered) {
     api.onThemeChange(async (theme) => {
       if (settings.theme === 'system') {
-        document.documentElement.setAttribute('data-theme', theme);
+        setThemeAttributes(theme);
       }
     });
     themeListenerRegistered = true;
@@ -2643,7 +2688,10 @@ const setupEventListeners = () => {
     });
   });
 
-  elements.checkUpdateBtn.addEventListener('click', () => {
+  elements.checkUpdateBtn.addEventListener('click', (event) => {
+    // The second click of a double click must not act on the new label.
+    if (event.detail > 1) return;
+
     if (updateReadyToInstall) {
       updateReadyToInstall = false;
       setCheckUpdateButtonState(getInstallingUpdateButtonHTML(), true);
@@ -2653,6 +2701,21 @@ const setupEventListeners = () => {
           updateReadyToInstall = true;
           setCheckUpdateButtonState(getInstallUpdateButtonHTML(), false, true);
           showStatus('error', `Could not install the update: ${getErrorMessage(err)}`);
+        });
+      return;
+    }
+
+    if (updateDownloadInProgress) {
+      if (updateCancelPending) return;
+      updateCancelPending = true;
+      // update-state events drive the button, including a download that just finished.
+      void api
+        .cancelUpdateDownload()
+        .catch((err: unknown) => {
+          showStatus('error', `Could not cancel the download: ${getErrorMessage(err)}`);
+        })
+        .finally(() => {
+          updateCancelPending = false;
         });
       return;
     }
@@ -2695,11 +2758,13 @@ const setupEventListeners = () => {
       updateDownloadInProgress = true;
       updateAvailablePending = false;
       updateReadyToInstall = false;
-      setCheckUpdateButtonState(getDownloadingUpdateButtonHTML(percent), true);
+      setCheckUpdateButtonState(getCancelDownloadButtonHTML(percent), false);
       return;
     }
 
-    if (phase === 'available') {
+    // The backend keeps the offer after a cancel, so offer the download again.
+    const cancelled = phase === 'not-available' && payload.message === UPDATE_CANCELLED_MESSAGE;
+    if (phase === 'available' || cancelled) {
       elements.updateBadge.classList.remove('u-hidden');
       updateAvailablePending = true;
       setCheckUpdateButtonState(getUpdateAvailableButtonHTML(), false, true);

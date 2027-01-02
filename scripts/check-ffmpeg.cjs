@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { loadFfmpegSource, mentionsVersion } = require("./ffmpeg-source.cjs");
 
 const projectRoot = path.resolve(__dirname, "..");
 const checksumsPath = path.join(
@@ -57,6 +58,18 @@ const ARCH_ALIASES = {
   aarch64: "arm64",
 };
 
+/** Files that name the bundled version, with the text expected before it. */
+const VERSION_DOCS = {
+  "resources/ffmpeg/NOTICE.txt": "FFmpeg ",
+  "resources/ffmpeg/SOURCE_OFFER.txt": "FFmpeg ",
+  "resources/ffmpeg/README.md": "",
+  "src/licenses.ts": "FFmpeg ",
+};
+
+const THIRD_PARTY_NOTICE = "THIRD-PARTY-NOTICES.txt";
+/** Platform names the builder writes into its notices. */
+const NOTICE_PLATFORM = { win: "win", mac: "macos", linux: "linux" };
+
 function normalizePlatform(value) {
   return PLATFORM_ALIASES[value] || null;
 }
@@ -67,7 +80,7 @@ function normalizeArch(value) {
 
 function usage() {
   console.error(
-    "Usage: node scripts/check-ffmpeg.cjs [--all] [--current] [--target <platform:arch>]... [--generate-checksums] [--require-checksums] [--allow-missing]\n" +
+    "Usage: node scripts/check-ffmpeg.cjs [--all] [--current] [--target <platform:arch>]... [--generate-checksums] [--require-checksums] [--allow-missing] [--skip-version-docs]\n" +
       "  Checksum mismatches are warnings by default; add --require-checksums to make them fatal.",
   );
   process.exit(1);
@@ -118,6 +131,7 @@ function parseArgs(args) {
   let generateChecksums = false;
   let requireChecksums = false;
   let allowMissing = false;
+  let skipVersionDocs = false;
   const targets = [];
 
   for (let i = 0; i < args.length; i += 1) {
@@ -140,6 +154,10 @@ function parseArgs(args) {
     }
     if (arg === "--allow-missing") {
       allowMissing = true;
+      continue;
+    }
+    if (arg === "--skip-version-docs") {
+      skipVersionDocs = true;
       continue;
     }
     if (arg === "--target") {
@@ -184,6 +202,7 @@ function parseArgs(args) {
     generateChecksums,
     requireChecksums,
     allowMissing,
+    skipVersionDocs,
   };
 }
 
@@ -375,12 +394,93 @@ function getExpectedChecksums(platform, arch) {
   return Object.keys(expected).length > 0 ? expected : null;
 }
 
+/** Why a builder notice does not belong to the recorded binaries, or null.
+ * The header names the target, both binary hashes and the hash of the body.
+ * @param {string} file @param {string} platform @param {string} arch
+ * @param {Record<string, string> | null} expected
+ * @returns {string | null}
+ */
+function thirdPartyNoticeProblem(file, platform, arch, expected) {
+  if (!fs.existsSync(file)) return "is missing";
+  const text = fs.readFileSync(file);
+  const split = text.indexOf("\n\n");
+  const header = text.subarray(0, Math.max(split, 0)).toString("utf8");
+  const lines = header.split("\n");
+  if (!lines.includes(`Target: ${NOTICE_PLATFORM[platform]}/${arch}`))
+    return "is for another target";
+  for (const tool of ["ffmpeg", "ffprobe"]) {
+    const suffix = platform === "win" ? ".exe" : "";
+    if (
+      !expected?.[tool] ||
+      !lines.includes(`SHA256 ${expected[tool]}  ${tool}${suffix}`)
+    )
+      return `does not match the recorded ${tool} binary`;
+  }
+  const body = crypto
+    .createHash("sha256")
+    .update(text.subarray(split + 2))
+    .digest("hex");
+  return lines.includes(`Notice-SHA256: ${body}`) ? null : "was modified";
+}
+
+/** Fail when a shipped third-party notice is not the one of its binaries. */
+function validateThirdPartyNotices() {
+  const problems = allTargets().flatMap(({ platform, arch }) => {
+    const relative = `resources/ffmpeg/${platform}/${arch}/${THIRD_PARTY_NOTICE}`;
+    const problem = thirdPartyNoticeProblem(
+      path.join(projectRoot, relative),
+      platform,
+      arch,
+      getExpectedChecksums(platform, arch),
+    );
+    return problem ? [`${relative} ${problem}`] : [];
+  });
+  if (problems.length === 0) return;
+  console.error("\nFFmpeg third-party notices are not usable:");
+  for (const problem of problems) console.error(`- ${problem}`);
+  console.error(
+    "\nRestore them from Git, or copy them unchanged from the release archives.",
+  );
+  process.exit(1);
+}
+
+/** Fail when a notice or license text still names another FFmpeg version. */
+function validateVersionDocs(docs) {
+  let version;
+  try {
+    ({ version } = loadFfmpegSource(projectRoot));
+  } catch (error) {
+    console.error(`\n${error.message}`);
+    process.exit(1);
+  }
+  const stale = docs.filter(
+    ([file, prefix]) =>
+      !mentionsVersion(
+        fs.readFileSync(path.join(projectRoot, file), "utf8"),
+        version,
+        prefix,
+      ),
+  );
+  if (stale.length === 0) return;
+  console.error(
+    `\nFFmpeg version text is stale: .ffmpegrc pins ${version}, but these files do not name it:`,
+  );
+  for (const [file] of stale) {
+    console.error(`- ${file}`);
+  }
+  console.error(
+    `\nUpdate them to "FFmpeg ${version}" (and matching source links), or correct .ffmpegrc.`,
+  );
+  process.exit(1);
+}
+
 function main() {
   const {
     targets,
     generateChecksums: shouldGenerate,
     requireChecksums,
     allowMissing,
+    skipVersionDocs,
   } = parseArgs(process.argv.slice(2));
   if (shouldGenerate) {
     if (process.env.FFMPEG_ALLOW_CHECKSUM_GENERATION !== "1") {
@@ -396,6 +496,14 @@ function main() {
   } else {
     validateTargets(targets, requireChecksums, allowMissing);
   }
+  // Scratch workspaces hold no documents, so neither check applies there.
+  const docs = Object.entries(VERSION_DOCS).filter(([file]) =>
+    fs.existsSync(path.join(projectRoot, file)),
+  );
+  if (requireChecksums && !skipVersionDocs && docs.length > 0) {
+    validateVersionDocs(docs);
+    validateThirdPartyNotices();
+  }
   const checksumNote = loadChecksums()
     ? " (checksums verified)"
     : " (no checksum manifest found)";
@@ -410,10 +518,12 @@ if (require.main === module) {
 
 module.exports = {
   REQUIRED_BINARIES,
+  THIRD_PARTY_NOTICE,
   computeSha256,
   getExpectedChecksums,
   loadChecksums,
   normalizeArch,
   normalizePlatform,
   parseTarget,
+  thirdPartyNoticeProblem,
 };

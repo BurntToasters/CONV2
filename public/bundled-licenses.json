@@ -2,16 +2,16 @@
   {
     "label": "FFmpeg notice",
     "file": "ffmpeg-notice.txt",
-    "bytes": 98561
+    "bytes": 103934
   },
   {
     "label": "FFmpeg license (GPL-2.0-or-later)",
     "file": "ffmpeg-license.txt",
-    "bytes": 71412
+    "bytes": 71408
   },
   {
     "label": "FFmpeg written source offer",
     "file": "ffmpeg-source-offer.txt",
-    "bytes": 11362
+    "bytes": 13325
   }
 ]

@@ -358,6 +358,20 @@ function addInputTypeFixtures({ ffmpeg, add }) {
     ],
     "clip.gif",
   );
+  runFfmpeg(
+    ffmpeg,
+    [
+      ...lavfi(TEST_VIDEO),
+      ...lavfi(TEST_AUDIO),
+      "-c:v",
+      "wmv2",
+      "-c:a",
+      "wmav2",
+      "-shortest",
+      add("clip.wmv"),
+    ],
+    "clip.wmv",
+  );
 }
 
 /**

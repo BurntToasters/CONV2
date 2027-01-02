@@ -522,7 +522,7 @@ function main({
     { timeout: rustTimeoutMs },
   );
   if (rustPrepared) {
-    // Verify host-platform FFmpeg payload (allow missing on PR CI without secret).
+    // Release proof and CI require the payload; other runs may lack it.
     const strictFfmpeg =
       requireCleanProof || process.env.REQUIRE_FFMPEG_PAYLOAD === "1";
     const ffmpegArgs = strictFfmpeg

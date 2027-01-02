@@ -26,6 +26,7 @@
   --warning-bg: rgba(210, 153, 34, 0.12);
   --error: #f85149;
   --error-bg: rgba(248, 81, 73, 0.12);
+  --text-on-error: #080d14;
 
   /* Solid Primer borders: not translucent white */
   --border: #30363d;
@@ -45,7 +46,7 @@
   --radius-full: 9999px;
 
   --transition: 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-  --transition-spring: 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 
   --gradient-border: var(--border);
   --gradient-mesh: none;
@@ -101,6 +102,7 @@
   --warning-bg: rgba(154, 103, 0, 0.1);
   --error: #cf222e;
   --error-bg: rgba(207, 34, 46, 0.08);
+  --text-on-error: #ffffff;
 
   --border: rgba(31, 35, 40, 0.12);
   --border-subtle: rgba(31, 35, 40, 0.06);
@@ -159,8 +161,9 @@
   --success-glow: rgba(16, 185, 129, 0.25);
   --warning: #f59e0b;
   --warning-bg: rgba(245, 158, 11, 0.12);
-  --error: #ef4444;
+  --error: #f87171;
   --error-bg: rgba(239, 68, 68, 0.12);
+  --text-on-error: #000000;
 
   --border: rgba(0, 122, 255, 0.2);
   --border-subtle: rgba(255, 255, 255, 0.06);
@@ -215,6 +218,7 @@
   --warning-bg: rgba(255, 214, 102, 0.15);
   --error: #ff6b6b;
   --error-bg: rgba(255, 107, 107, 0.15);
+  --text-on-error: #000000;
 
   --border: rgba(255, 255, 255, 0.28);
   --border-subtle: rgba(255, 255, 255, 0.16);
@@ -386,7 +390,7 @@ html[data-custom-titlebar='true'][data-platform='win32'] .titlebar-actions {
 
 .window-control-close:hover {
   background: var(--error);
-  color: #fff;
+  color: var(--text-on-error);
 }
 
 .window-control-icon-restore.u-hidden,
@@ -496,7 +500,7 @@ a:hover {
   top: -3px;
   right: -3px;
   background: var(--error);
-  color: white;
+  color: var(--text-on-error);
   font-size: 9px;
   font-weight: 700;
   width: 14px;
@@ -678,7 +682,7 @@ a:hover {
 
 .file-info.visible {
   display: block;
-  animation: slideIn 0.25s var(--transition-spring);
+  animation: slideIn 0.25s var(--ease-spring);
 }
 
 @keyframes slideIn {
@@ -1388,7 +1392,7 @@ select option {
 }
 
 .btn-primary:disabled {
-  opacity: 0.4;
+  color: var(--text-muted);
   cursor: not-allowed;
   transform: none;
   background: var(--bg-tertiary);
@@ -1417,13 +1421,13 @@ select option {
 
 .btn-danger:hover {
   background: var(--error);
-  color: white;
+  color: var(--text-on-error);
   border-color: var(--error);
 }
 
 .btn-update-available {
   background: var(--accent);
-  color: white;
+  color: var(--text-on-accent);
   border-color: var(--accent);
 }
 
@@ -1523,15 +1527,6 @@ select option {
   box-shadow: none;
 }
 
-@keyframes waveShimmer {
-  0% {
-    background-position: 0% 50%;
-  }
-  100% {
-    background-position: 200% 50%;
-  }
-}
-
 .progress-fill::after {
   content: none;
 }
@@ -1591,7 +1586,7 @@ select option {
   font-size: var(--text-sm);
   display: none;
   font-weight: 500;
-  animation: slideIn 0.25s var(--transition-spring);
+  animation: slideIn 0.25s var(--ease-spring);
   align-items: center;
   gap: 10px;
 }
@@ -1619,7 +1614,7 @@ select option {
 
 .status-message.success .status-icon {
   background: var(--success);
-  color: white;
+  color: var(--text-on-accent);
 }
 
 .status-message.success .status-icon::before {
@@ -1634,7 +1629,7 @@ select option {
 
 .status-message.error .status-icon {
   background: var(--error);
-  color: white;
+  color: var(--text-on-error);
 }
 
 .status-message.error .status-icon::before {
@@ -1649,7 +1644,7 @@ select option {
 
 .status-message.warning .status-icon {
   background: var(--warning);
-  color: white;
+  color: var(--text-on-accent);
 }
 
 .status-message.warning .status-icon::before {
@@ -2274,9 +2269,12 @@ select option {
 }
 
 [data-ui-style='flat'] .btn-primary {
-  background: var(--accent) !important;
   box-shadow: none !important;
   border: none !important;
+}
+
+[data-ui-style='flat'] .btn-primary:not(:disabled) {
+  background: var(--accent) !important;
 }
 
 [data-ui-style='flat'] .btn-primary:hover:not(:disabled) {
@@ -2399,6 +2397,14 @@ select option {
 
 .conversion-queue-item.is-cancelled .conversion-queue-status {
   color: var(--warning, var(--text-muted));
+}
+
+.conversion-queue-warning {
+  grid-column: 1 / -1;
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  color: var(--warning);
 }
 
 html[data-custom-titlebar='true'] .modal-overlay {
@@ -2525,6 +2531,14 @@ html[data-custom-titlebar='true'] .settings-modal.modal {
 html:not([data-app-ready='true']) *,
 html:not([data-app-ready='true']) *::before,
 html:not([data-app-ready='true']) *::after {
+  transition: none !important;
+}
+
+/* Transitioned inherited colours can stick on the old theme. */
+html[data-theme-switching],
+html[data-theme-switching] *,
+html[data-theme-switching] *::before,
+html[data-theme-switching] *::after {
   transition: none !important;
 }
 

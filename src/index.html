@@ -388,7 +388,7 @@
 
         <div class="keyboard-hints">
           <span class="kbd">
-            <span class="kbd-key">Ctrl</span>
+            <span class="kbd-key" data-mod-key>Ctrl</span>
             <span class="kbd-key">O</span>
             <span class="kbd-action">Open</span>
           </span>
@@ -2149,8 +2149,8 @@
         <div class="credits-body">
           <p class="credits-description">
             Generated via <code>npm run licenses</code>. Includes production dependencies and
-            bundled assets such as Twemoji (CC-BY 4.0). FFmpeg license text and source offer are
-            included at <code>ffmpeg/LICENSE.txt</code> and <code>ffmpeg/SOURCE_OFFER.txt</code>.
+            bundled assets such as Twemoji (CC-BY 4.0). FFmpeg license text, source offer and
+            third-party notices are included in the app's <code>ffmpeg</code> folder.
           </p>
           <div class="licenses-list" id="licensesList">
             <div class="license-item">Loading credits...</div>
@@ -2392,8 +2392,8 @@
           >
             <p class="setup-wizard-lead">Add your videos</p>
             <p>
-              Drop one or more files on the highlighted area, or press <kbd>Ctrl</kbd>+<kbd>O</kbd>
-              (macOS: <kbd>⌘</kbd>+<kbd>O</kbd>) to browse.
+              Drop one or more files on the highlighted area, or press
+              <kbd data-mod-key>Ctrl</kbd>+<kbd>O</kbd> to browse.
             </p>
             <p class="setup-wizard-muted">CONV2 queues multiple files so you can batch convert.</p>
           </section>
@@ -2441,7 +2441,10 @@
 
           <section class="setup-wizard-step" data-wizard-step="9" hidden>
             <p class="setup-wizard-lead">You are ready to convert.</p>
-            <p>Change any of these options later in Settings (<kbd>Ctrl</kbd>+<kbd>,</kbd>).</p>
+            <p>
+              Change any of these options later in Settings (<kbd data-mod-key>Ctrl</kbd
+              >+<kbd>,</kbd>).
+            </p>
           </section>
         </div>
         <div class="modal-actions setup-wizard-actions">

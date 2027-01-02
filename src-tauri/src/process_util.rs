@@ -869,22 +869,6 @@ pub mod watch {
             }
         }
     }
-
-    impl<T: Clone> Sender<T> {
-        /// A receiver that observes this sender's value from now on.
-        #[allow(dead_code)]
-        pub fn subscribe(&self) -> Receiver<T> {
-            let state = self
-                .shared
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            Receiver {
-                shared: Arc::clone(&self.shared),
-                seen: state.version,
-            }
-        }
-    }
 }
 
 /// A cancellable, single-slot child process (file-info / status lookups).
@@ -922,13 +906,6 @@ pub struct TrackedReservation<'a> {
 impl TrackedReservation<'_> {
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.borrow()
-    }
-
-    /// A receiver that observes this reservation's cancellation. It starts
-    /// with the current value, so a cancel that already happened is seen.
-    #[allow(dead_code)]
-    pub fn cancellation_flag(&self) -> watch::Receiver<bool> {
-        self.cancelled.subscribe()
     }
 }
 

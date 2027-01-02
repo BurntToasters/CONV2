@@ -19,11 +19,13 @@
 //  7. Removing a macOS signature leaves the resized __LINKEDIT vmsize behind, so
 //     identical payloads differ. Only that field is ignored; a changed payload
 //     byte, file size or segment still fails, as does a vmsize below its filesize.
+//  8. A bundle lacks the third-party notices of its platform, or ships others.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFileSync, spawnSync } = require("node:child_process");
+const { normalizePlatform } = require("./check-ffmpeg.cjs");
 
 const ROOT = path.join(__dirname, "..");
 const SIDE_CARS = ["ffmpeg", "ffprobe"];
@@ -788,6 +790,14 @@ async function main() {
         ["NOTICE.txt", "NOTICE.txt"],
         ["LICENSE.txt", "ffmpeg_license.txt"],
         ["SOURCE_OFFER.txt", "SOURCE_OFFER.txt"],
+        ...["x64", "arm64"].map((arch) => [
+          `THIRD-PARTY-NOTICES-${arch}.txt`,
+          path.join(
+            normalizePlatform(app.target.platform),
+            arch,
+            "THIRD-PARTY-NOTICES.txt",
+          ),
+        ]),
       ]) {
         const packaged = path.join(path.dirname(app.manifestPath), name);
         if (

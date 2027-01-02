@@ -1,28 +1,48 @@
-FFmpeg 9.0.2 Binary Distribution Notice
-=======================================
+FFmpeg 9.1 Binary Distribution Notice
+=====================================
 
-This application includes FFmpeg 9.0.2 programs, ffmpeg and ffprobe, built by
+This application includes FFmpeg 9.1 programs, ffmpeg and ffprobe, built by
 BurntToasters for macOS, Linux, and Windows on x64 and arm64. ffplay is not
-included. The binaries are built from the files pinned by SHA-256 for FFmpeg 9.0.2
+included. The binaries are built from the files pinned by SHA-256 for FFmpeg 9.1
 in the application build. On macOS and Windows the application build adds a
 code signature to them and changes nothing else. The corresponding source code and build recipe are
 described in SOURCE_OFFER.txt.
 
+Acknowledgements
+----------------
+This software is based in part on the work of the Independent JPEG Group.
+These programs use LAME (https://lame.sourceforge.io/) for MP3 encoding.
+The software is provided without warranty to the extent permitted by the
+applicable licenses.
+
+Complete third-party notices
+----------------------------
+This file lists the linked components and their main license texts. The complete
+notices collected from the source of every build input, including the terms of
+individual files and of bundled code such as libyuv and libwebm, are next to
+this file:
+
+  THIRD-PARTY-NOTICES-x64.txt    programs for x64
+  THIRD-PARTY-NOTICES-arm64.txt  programs for arm64
+
+Both are unchanged copies from the FFmpeg release archives for this operating
+system. Each names the SHA-256 of its programs as built, before the application
+build signs them.
+
 Build identity
 --------------
-  FFmpeg source:    FFmpeg n9.0.2, upstream commit
-                    946fcce07b6dcd0331c8cc609192aeff5e1924f8, with no patches.
-  Source release:   BurntToasters/ffmpeg-static-builds, tag ffmpeg-v9.0.2
-                    (commit 8e3fc17631b300341ef33c9fbee1adf34a0f0523).
-  Build recipe:     BurntToasters/ffmpeg_osx-builder (dependency pins in
-                    scripts/lib/versions.sh; configure flags in
-                    scripts/lib/ffmpeg.sh).
-                    macOS and Linux: commit
-                    33b2b6044689977a97a4ba9749adb25ee390ae6a.
-                    Windows: commit
-                    9cccb91a09a63e8068e442cfff7ca28455d19fdd. It differs from
-                    the commit above only by a build-time patch to libvpl in
-                    scripts/lib/deps.sh.
+  FFmpeg source:    FFmpeg n9.1, upstream commit
+                    74e4393595cf2b5857f0da925c4e0dd74ea306e5, with no source
+                    changes.
+  Source and build  BurntToasters/ffmpeg_osx-builder, tag v9.1 (commit
+  recipe:           3f6efe1464a6a5ee9745c31746272cb94f5ba894). The FFmpeg source
+                    is the folder ffmpeg_src/ (Git tree
+                    eed36c7cb77a542a4dcbda4805fafeec0ade05e7). Dependency pins
+                    are in scripts/lib/versions.sh; configure flags are in
+                    scripts/lib/ffmpeg.sh.
+                    All six targets were built from commit
+                    d8a07d0d76227fb48fb10f7b720793d5b9334eee, which has the
+                    same file tree as the tag.
   Copyright:        Copyright (c) 2000-2026 the FFmpeg developers.
 
 License
@@ -70,36 +90,38 @@ Versions are the pinned versions in the builder (scripts/lib/versions.sh).
 
   Component                 Version        License                              Platforms
   ------------------------- -------------- ------------------------------------ ---------------------------
-  FFmpeg                    9.0.2          GPL-2.0-or-later                     All
+  FFmpeg                    9.1            GPL-2.0-or-later                     All
   x264                      stable b35605a GPL-2.0-or-later                     All
   x265                      3.6 aa7f602    GPL-2.0-or-later                     All
   vid.stab                  1.1.1          GPL-2.0-or-later                     All
-  libvpx                    1.14.1         BSD-3-Clause + patent grant          All
-  libaom                    3.9.1          BSD-2-Clause + patent grant          All
-  SVT-AV1                   4.3.0          BSD-3-Clause-Clear + patent grant    All
+  libvpx                    1.17.0         BSD-3-Clause + patent grant          All
+  libaom                    3.15.3         BSD-2-Clause + patent grant          All
+  SVT-AV1                   4.3.0          BSD-3-Clause-Clear, BSD-2-Clause     All
+                                           + patent grant
   libbluray                 1.3.4          LGPL-2.1-or-later                    All
   libudfread                1.2.0          LGPL-2.1-or-later                    All
   LAME (libmp3lame)         master ab5a540 LGPL-2.0-or-later                    All
-  Opus                      1.5.2          BSD-3-Clause                         All
+  Opus                      1.6.1          BSD-3-Clause                         All
   libogg                    1.3.5          BSD-3-Clause                         All
   libvorbis                 1.3.7          BSD-3-Clause                         All
-  libtheora                 1.1.1          BSD-3-Clause                         All
+  libtheora                 1.2.0          BSD-3-Clause                         All
   Snappy                    1.2.1          BSD-3-Clause                         All
-  OpenJPEG                  2.5.2          BSD-2-Clause                         All
-  libwebp                   1.4.0          BSD-3-Clause + patent grant          All
+  OpenJPEG                  2.5.4          BSD-2-Clause                         All
+  libwebp                   1.6.0          BSD-3-Clause + patent grant          All
   zimg                      3.0.5          WTFPL, version 2                     All
   Kvazaar                   2.3.1          BSD-3-Clause                         All
-  zlib                      1.3.1          zlib                                 All
-  FreeType                  2.13.2         GPL-2.0-or-later (dual: FTL or GPL)  All
-  libpng                    1.6.43         libpng License                       All (through FreeType)
-  HarfBuzz                  8.5.0          MIT                                  All
-  FriBidi                   1.0.14         LGPL-2.1-or-later                    All (through libass)
-  libass                    0.17.1         ISC                                  All
+  zlib                      1.4            zlib                                 All
+  FreeType                  2.15.0         GPL-2.0-or-later (dual: FTL or GPL)  All
+  libpng                    1.6.59         PNG Reference Library License v2     All (through FreeType)
+  HarfBuzz                  15.2.0         MIT                                  All
+  FriBidi                   1.0.18         LGPL-2.1-or-later                    All (through libass)
+  libass                    0.17.5         ISC                                  All
   libiconv                  1.17           LGPL-2.1-or-later                    macOS, Windows (Linux uses glibc iconv)
   fontconfig                2.15.0         fontconfig license (permissive)      macOS, Linux
-  Expat                     2.6.2          MIT                                  macOS, Linux (through fontconfig)
+  Expat                     2.11.0         MIT                                  macOS, Linux (through fontconfig)
   nv-codec-headers          n12.1.14.0     MIT (headers only)                   Linux x64/arm64, Windows x64
-  AMF headers               1.5.3          MIT (headers only)                   Windows x64
+  AMF headers               1.5.3          MIT (headers only), with AMD's       Windows x64
+                                           standards notice
   oneVPL dispatcher         2.17.0         MIT                                  Windows x64
   Implib.so (VA-API stubs)  master a3e167c MIT                                  Linux x64/arm64
   libva                     2.20.0         MIT (headers only)                   Linux x64/arm64
@@ -109,9 +131,11 @@ Versions are the pinned versions in the builder (scripts/lib/versions.sh).
   MinGW-w64 runtime         MSYS2 toolchain ZPL-2.1 and other permissive terms  Windows x64/arm64
   winpthreads               MSYS2 toolchain MIT and BSD-3-Clause                Windows x64/arm64
 
-Built in the builder but not linked into these binaries: XZ Utils, libxml2,
-and Enca. Build-time tools (CMake, NASM, pkg-config, Python, gperf, 7-Zip) are
-not linked and are not part of the binaries.
+Built in the builder but not linked into these binaries: XZ Utils 5.6.2,
+libxml2 2.12.7, Enca 1.19 (macOS and Linux), Expat on Windows, and libdrm
+2.4.134 (Linux, used only to build the libva-drm stubs). Build-time tools
+(CMake, NASM, pkg-config, Python, gperf, 7-Zip) are not linked and are not part
+of the binaries.
 
 
 Copyright and permission notices (verbatim)
@@ -119,19 +143,22 @@ Copyright and permission notices (verbatim)
 
 Each block below is the upstream license or notice file for the component,
 copied unchanged from the upstream source archive or source tree that the
-builder pins (see SOURCE_OFFER.txt). Sections 1 to 19 are permissive licenses,
+builder pins (see SOURCE_OFFER.txt). A "Notices file" line names the
+THIRD-PARTY-NOTICES.txt, shipped inside that platform's FFmpeg 9.1 build
+archive, that carries the same notice. Sections 1 to 19 are permissive licenses,
 except that FreeType (section 5) is used under GPL-2.0-or-later. The copyleft
 and LGPL components follow in section 20. Sections 21 to 28 cover the GPU
 headers, the VA-API stubs, and the Windows runtime libraries.
 
-1. zlib 1.3.1
+1. zlib 1.4
    Platforms: all platforms
 
-   Source: upstream archive zlib-1.3.1; file LICENSE
+   Source: upstream archive zlib-1.4; file LICENSE
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 Copyright notice:
 
- (C) 1995-2022 Jean-loup Gailly and Mark Adler
+ (C) 1995-2026 Jean-loup Gailly and Mark Adler
 
   This software is provided 'as-is', without any express or implied
   warranty.  In no event will the authors be held liable for any damages
@@ -154,13 +181,14 @@ Copyright notice:
 
 ------------------------------------------------------------------------
 
-2. Expat 2.6.2
+2. Expat 2.11.0
    Platforms: macOS and Linux (through fontconfig)
 
-   Source: upstream archive expat-2.6.2; file COPYING
+   Source: upstream archive expat-2.11.0; file COPYING
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 Copyright (c) 1998-2000 Thai Open Source Software Center Ltd and Clark Cooper
-Copyright (c) 2001-2022 Expat maintainers
+Copyright (c) 2001-2025 Expat maintainers
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
@@ -187,6 +215,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
    Platforms: macOS and Linux
 
    Source: upstream archive fontconfig-2.15.0; file COPYING
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 fontconfig/COPYING
 
@@ -391,10 +420,11 @@ fontconfig/src/ftglue.[ch]
 
 ------------------------------------------------------------------------
 
-4. libpng 1.6.43
+4. libpng 1.6.59
    Platforms: all platforms (through FreeType)
 
-   Source: upstream archive libpng-1.6.43; file LICENSE
+   Source: upstream archive libpng-1.6.59; file LICENSE
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 COPYRIGHT NOTICE, DISCLAIMER, and LICENSE
 =========================================
@@ -402,8 +432,8 @@ COPYRIGHT NOTICE, DISCLAIMER, and LICENSE
 PNG Reference Library License version 2
 ---------------------------------------
 
- * Copyright (c) 1995-2024 The PNG Reference Library Authors.
- * Copyright (c) 2018-2024 Cosmin Truta.
+ * Copyright (c) 1995-2026 The PNG Reference Library Authors.
+ * Copyright (c) 2018-2026 Cosmin Truta.
  * Copyright (c) 2000-2002, 2004, 2006-2018 Glenn Randers-Pehrson.
  * Copyright (c) 1996-1997 Andreas Dilger.
  * Copyright (c) 1995-1996 Guy Eric Schalnat, Group 42, Inc.
@@ -533,16 +563,17 @@ be appreciated.
 
 ------------------------------------------------------------------------
 
-5. FreeType 2.13.2 (used under GPL-2.0-or-later; FTL text shown as credit)
+5. FreeType 2.15.0 (used under GPL-2.0-or-later; FTL text shown as credit)
    Platforms: all platforms
 
    FreeType is dual licensed. These programs use it under the GNU General
    Public License, version 2 or later (text: GPL-2.0 in ffmpeg/LICENSE.txt),
    because FreeType's LICENSE.TXT states that the FTL is incompatible with
-   GPL version 2. Portions of this software are copyright (C) 1996-2023 The
-   FreeType Project (www.freetype.org). All rights reserved.
+   GPL version 2. Portions of this software are copyright (C) 1996-2026 The
+   FreeType Project (https://freetype.org). All rights reserved.
 
-   Source: upstream archive freetype-2.13.2; file docs/FTL.TXT
+   Source: upstream archive freetype-2.15.0; file docs/FTL.TXT
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
                     The FreeType Project LICENSE
                     ----------------------------
@@ -595,7 +626,7 @@ Introduction
 
    """
     Portions of this software are copyright © <year> The FreeType
-    Project (www.freetype.org).  All rights reserved.
+    Project (https://freetype.org).  All rights reserved.
    """
 
   Please replace <year> with the value from the FreeType version you
@@ -709,17 +740,18 @@ Legal Terms
 
   Our home page can be found at
 
-    https://www.freetype.org
+    https://freetype.org
 
 
 --- end of FTL.TXT ---
 
 ------------------------------------------------------------------------
 
-6. HarfBuzz 8.5.0
+6. HarfBuzz 15.2.0
    Platforms: all platforms
 
-   Source: upstream archive harfbuzz-8.5.0; file COPYING
+   Source: upstream archive harfbuzz-15.2.0; file COPYING
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 HarfBuzz is licensed under the so-called "Old MIT" license.  Details follow.
 For parts of HarfBuzz that are licensed under different licenses see individual
@@ -766,10 +798,11 @@ PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 
 ------------------------------------------------------------------------
 
-7. libass 0.17.1
+7. libass 0.17.5
    Platforms: all platforms
 
-   Source: upstream archive libass-0.17.1; file COPYING
+   Source: upstream archive libass-0.17.5; file COPYING
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 ISC License
 
@@ -793,6 +826,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
    Platforms: all platforms
 
    Source: upstream archive libogg-1.3.5; file COPYING
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 Copyright (c) 2002, Xiph.org Foundation
 
@@ -829,6 +863,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
    Platforms: all platforms
 
    Source: upstream archive libvorbis-1.3.7; file COPYING
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 Copyright (c) 2002-2020 Xiph.org Foundation
 
@@ -861,10 +896,12 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
 
-10. libtheora 1.1.1
+10. libtheora 1.2.0
    Platforms: all platforms
 
-   Source: upstream archive libtheora-1.1.1; file COPYING
+   Source: upstream archive libtheora-1.2.0; file COPYING
+   Source: upstream archive libtheora-1.2.0; file LICENSE (On2 patent statement)
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 Copyright (C) 2002-2009 Xiph.org Foundation
 
@@ -895,12 +932,33 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+
+Please see the file COPYING for the copyright license for this software.
+
+In addition to and irrespective of the copyright license associated
+with this software, On2 Technologies, Inc. makes the following statement
+regarding technology used in this software:
+
+  On2 represents and warrants that it shall not assert any rights
+  relating to infringement of On2's registered patents, nor initiate
+  any litigation asserting such rights, against any person who, or
+  entity which utilizes the On2 VP3 Codec Software, including any
+  use, distribution, and sale of said Software; which make changes,
+  modifications, and improvements in said Software; and to use,
+  distribute, and sell said changes as well as applications for other
+  fields of use.
+
+This reference implementation is originally derived from the On2 VP3
+Codec Software, and the Theora video format is essentially compatible
+with the VP3 video format, consisting of a backward-compatible superset.
+
 ------------------------------------------------------------------------
 
-11. Opus 1.5.2
+11. Opus 1.6.1
    Platforms: all platforms
 
-   Source: upstream archive opus-1.5.2; file COPYING
+   Source: upstream archive opus-1.6.1; file COPYING
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
                     Jean-Marc Valin, Timothy B. Terriberry,
@@ -953,6 +1011,7 @@ https://datatracker.ietf.org/ipr/1526/
    Platforms: all platforms
 
    Source: upstream archive snappy 1.2.1; file COPYING
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 Copyright 2011, Google Inc.
 All rights reserved.
@@ -1011,10 +1070,11 @@ Some of the benchmark data in testdata/ is licensed differently:
 
 ------------------------------------------------------------------------
 
-13. OpenJPEG 2.5.2
+13. OpenJPEG 2.5.4
    Platforms: all platforms
 
-   Source: upstream archive openjpeg 2.5.2; file LICENSE
+   Source: upstream archive openjpeg 2.5.4; file LICENSE
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 /*
  * The copyright in this software is being made available under the 2-clauses 
@@ -1058,11 +1118,12 @@ Some of the benchmark data in testdata/ is licensed differently:
 
 ------------------------------------------------------------------------
 
-14. libwebp 1.4.0
+14. libwebp 1.6.0
    Platforms: all platforms
 
-   Source: upstream archive libwebp-1.4.0; file COPYING
-   Source: upstream archive libwebp-1.4.0; file PATENTS
+   Source: upstream archive libwebp-1.6.0; file COPYING
+   Source: upstream archive libwebp-1.6.0; file PATENTS
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 Copyright (c) 2010, Google Inc. All rights reserved.
 
@@ -1125,6 +1186,7 @@ litigation is filed.
    Platforms: all platforms
 
    Source: upstream archive zimg 3.0.5; file COPYING
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
             DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
                     Version 2, December 2004
@@ -1146,6 +1208,7 @@ litigation is filed.
    Platforms: all platforms
 
    Source: upstream archive kvazaar 2.3.1; file LICENSE
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 Copyright (c) 2021, Tampere University, ITU/ISO/IEC, project contributors
 All rights reserved.
@@ -1177,11 +1240,12 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------
 
-17. libvpx v1.14.1
+17. libvpx v1.17.0
    Platforms: all platforms
 
    Source: upstream source tree libvpx/LICENSE
    Source: upstream source tree libvpx/PATENTS
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 Copyright (c) 2010, The WebM Project authors. All rights reserved.
 
@@ -1241,11 +1305,12 @@ litigation is filed.
 
 ------------------------------------------------------------------------
 
-18. libaom v3.9.1
+18. libaom v3.15.3
    Platforms: all platforms
 
    Source: upstream source tree aom/LICENSE
    Source: upstream source tree aom/PATENTS
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 Copyright (c) 2016, Alliance for Open Media. All rights reserved.
 
@@ -1389,7 +1454,9 @@ Alliance for Open Media Patent License 1.0
    Platforms: all platforms
 
    Source: upstream source tree SVT-AV1/LICENSE.md
+   Source: upstream source tree SVT-AV1/LICENSE-BSD2.md
    Source: upstream source tree SVT-AV1/PATENTS.md
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 BSD 3-Clause Clear License
 The Clear BSD License
@@ -1423,6 +1490,34 @@ OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTE
 HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+Copyright (c) 2019, Alliance for Open Media. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in
+   the documentation and/or other materials provided with the
+   distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
 
 
 **Alliance for Open Media Patent License 1.0**
@@ -1537,10 +1632,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 20. Copyleft and LGPL components (copyright lines and license references)
 
-   FreeType 2.13.2
+   FreeType 2.15.0
       License: GPL-2.0-or-later (text: GPL-2.0 in ffmpeg/LICENSE.txt); see section 5
       Platforms: all platforms
-      Copyright (C) 1996-2023 by David Turner, Robert Wilhelm, and Werner Lemberg
+      Copyright (C) 1996-2026 by David Turner, Robert Wilhelm, and Werner Lemberg
 
    x264 (stable, b35605a)
       License: GPL-2.0-or-later (text: GPL-2.0 in ffmpeg/LICENSE.txt)
@@ -1577,7 +1672,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
       Copyrights (c) 1999-1007 by The LAME Project (README)
       Copyrights (c) 1999,2000,2001 by Mark Taylor (README)
 
-   FriBidi 1.0.14
+   FriBidi 1.0.18
       License: LGPL-2.1-or-later (text: LGPL-2.1 in ffmpeg/LICENSE.txt)
       Platforms: all platforms (through libass)
       Copyright (C) 2004 Sharif FarsiWeb, Inc (lib/fribidi.c)
@@ -1596,6 +1691,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
    Source: FFmpeg/nv-codec-headers, commit 1889e62e2d35ff7aa9baca2bceb14f053785e6f1;
    the notice at the top of include/ffnvcodec/nvEncodeAPI.h. The other headers
    carry the same permission notice with their own copyright lines.
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt (there as a C comment).
 
 This copyright notice applies to this header file only:
 
@@ -1629,6 +1725,8 @@ OTHER DEALINGS IN THE SOFTWARE.
    Platforms: Windows x64
 
    Source: GPUOpen-LibrariesAndSDKs/AMF, tag v1.5.3; file LICENSE.txt
+   Notices file: win-x64/THIRD-PARTY-NOTICES.txt. The header files in it carry the
+   same standards notice and MIT terms with AMD copyright years 2017 to 2026.
 
 Notice Regarding Standards.  AMD does not provide a license or sublicense to
 any Intellectual Property Rights relating to any standards, including but not
@@ -1668,6 +1766,7 @@ THE SOFTWARE.
    Platforms: Windows x64
 
    Source: intel/libvpl, tag v2.17.0; file LICENSE
+   Notices file: win-x64/THIRD-PARTY-NOTICES.txt
 
 MIT License
 
@@ -1700,6 +1799,7 @@ SOFTWARE.
    LICENSE.txt. The builder runs implib-gen.py to generate the lazy-loading
    stubs for libva.so.2 and libva-drm.so.2. The generated stub code is compiled
    into the Linux programs.
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
 The MIT License (MIT)
 
@@ -1730,6 +1830,7 @@ SOFTWARE.
 
    Source: intel/libva, tag 2.20.0; file COPYING. Only the headers are used at build
    time. libva itself is loaded from the system at run time.
+   Notices file: linux-x64/THIRD-PARTY-NOTICES.txt
 
     Permission is hereby granted, free of charge, to any person obtaining a
     copy of this software and associated documentation files (the
@@ -1759,6 +1860,8 @@ SOFTWARE.
    Source: mingw-w64 project; file COPYING.MinGW-w64-runtime/COPYING.MinGW-w64-runtime.txt.
    The runtime comes from the MSYS2 toolchain packages on the build machine
    (mingw-w64-x86_64-crt for x64, mingw-w64-clang-aarch64-crt for arm64).
+   Notices files: win-x64 and win-arm64 THIRD-PARTY-NOTICES.txt (identical text).
+   MSYS2 package version 14.0.0.r426.g4564ee4b5-1.
 
 MinGW-w64 runtime licensing
 ***************************
@@ -2033,6 +2136,8 @@ Lesser General Public License for more details.
 
    Source: mingw-w64 project; file mingw-w64-libraries/winpthreads/COPYING. The library
    comes from the MSYS2 toolchain packages on the build machine.
+   Notices files: win-x64 and win-arm64 THIRD-PARTY-NOTICES.txt (identical text).
+   MSYS2 package version 14.0.0.r426.g4564ee4b5-1.
 
 Copyright (c) 2011 mingw-w64 project
 
@@ -2096,7 +2201,8 @@ DEALINGS IN THE SOFTWARE.
 
 28. Compiler runtime libraries (no notice required)
 
-   libstdc++ and libgcc (Windows x64) come from the MSYS2 GCC 16.2.0 toolchain.
+   libstdc++ and libgcc (Windows x64) come from the MSYS2 GCC 16.2.0 toolchain
+   (package mingw-w64-x86_64-gcc 16.2.0-4).
    They are licensed under GPL-3.0-or-later WITH the GCC Runtime Library
    Exception 3.1. That exception permits distribution of programs that are
    compiled with GCC and combined with these libraries under the terms of the
@@ -2108,6 +2214,9 @@ DEALINGS IN THE SOFTWARE.
    LLVM-exception. The LLVM exception waives the Apache-2.0 notice conditions
    for portions that the compiler embeds into a program, and permits
    combination with GPL version 2 software.
+
+   The full license texts are in the THIRD-PARTY-NOTICES.txt of the win-x64 and
+   win-arm64 archives.
 
    Source for these toolchain libraries: https://gcc.gnu.org,
    https://github.com/llvm/llvm-project, and https://packages.msys2.org.

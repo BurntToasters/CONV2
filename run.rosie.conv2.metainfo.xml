@@ -59,14 +59,22 @@
   <content_rating type="oars-1.1" />
 
   <releases>
-    <release version="2.0.0-beta.1" date="2026-11-17" prerelease="true">
+    <release version="2.0.0-beta.2" date="2027-01-02" prerelease="true">
+      <description>
+        <p>Update downloads can now be cancelled, and the bundled FFmpeg is updated to 9.1.</p>
+        <p>The queue warns when an original was kept or the output drive is low on space. The Flatpak now moves originals to the desktop's Trash.</p>
+        <p>More audio types can be picked and opened, and text is easier to read.</p>
+      </description>
+    </release>
+
+    <release version="2.0.0-beta.1" date="2027-01-02" prerelease="true">
       <description>
         <p>CONV2 2 is rebuilt on Tauri 2 with a Rust backend and the system webview: installers are much smaller and the app uses far less memory.</p>
         <p>CONV2 2 is a new application (identifier run.rosie.conv2): CONV2 1 cannot auto-update to it, and the first launch imports your v1 settings automatically.</p>
       </description>
     </release>
 
-    <release version="1.7.0" date="2026-11-17"/>
+    <release version="1.7.0" date="2027-01-02"/>
   </releases>
 
   <branding>

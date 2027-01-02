@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../resources/ffmpeg/linux/x64/THIRD-PARTY-NOTICES.txt": "ffmpeg/THIRD-PARTY-NOTICES-x64.txt",
+      "../resources/ffmpeg/linux/arm64/THIRD-PARTY-NOTICES.txt": "ffmpeg/THIRD-PARTY-NOTICES-arm64.txt"
+    }
+  }
+}

@@ -27,7 +27,11 @@ const VIDEO_EXTENSIONS: &[&str] = &[
     "m2ts", "mxf", "ogv", "vob", "asf", "3g2", "gif",
 ];
 
-const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "ogg", "m4a", "aac", "opus"];
+/// Mirrors ACCEPTED_AUDIO_EXTENSIONS in `src/format.ts`.
+const AUDIO_EXTENSIONS: &[&str] = &[
+    "mp3", "wav", "flac", "aac", "m4a", "ogg", "oga", "opus", "wma", "aiff", "aif", "alac", "ac3",
+    "eac3", "dts", "amr", "ape", "wv",
+];
 
 /// rfd's gtk3 backend (the plugin default) adds case-sensitive `*.ext` globs,
 /// which hide camera `.MP4`/`.MOV` files, so Linux also lists uppercase forms.
@@ -44,6 +48,12 @@ fn filter_extensions(extensions: &[&str]) -> Vec<String> {
         );
     }
     list
+}
+
+/// Running inside a Flatpak sandbox.
+pub fn flatpak_build() -> bool {
+    std::env::var_os("FLATPAK_ID").is_some_and(|id| !id.is_empty())
+        || std::path::Path::new("/.flatpak-info").exists()
 }
 
 /// `msstore` builds are produced with `CONV2_DISTRIBUTION_CHANNEL=msstore`

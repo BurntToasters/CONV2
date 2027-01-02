@@ -20,7 +20,8 @@ branch to be up to date, allows the intentional administrator bypass, and
 disables force pushes and branch deletion. CI runs tests, audits, validation,
 and unsigned compile smoke only. Building, signing, and publishing stay on the
 manually operated release machines. `release:preflight` does not check branch
-protection and does not wait for hosted CI.
+protection and does not wait for hosted CI. It reads the `ci-gate` result for the
+commit and only warns (`UNVERIFIED CI`) when that result is not green.
 
 ## 2. Freeze and prove the candidate
 
@@ -142,7 +143,14 @@ record.
 Use clean, isolated release machines. Load signing secrets for the session
 only and delete `.env` afterwards. Each command runs preflight, prepares
 locked dependencies, regenerates notices and sidecars, and creates or reuses
-the commit-bound draft:
+the commit-bound draft.
+
+Before any build, that preflight (`release:preflight:build`) loads `.env` and
+checks the signing variables for the machine's system: the updater key, the GPG
+key ID and passphrase, and the Azure or Apple credentials. It also checks that
+`legacy-v1-feed.json` names a published stable CONV2 1 release. It lists
+variable names only. A plain `npm run release:preflight` needs no signing
+variables.
 
 ```sh
 npm run release:win
@@ -239,7 +247,20 @@ the queue, and the updater. Keep `main` protection enabled. If any publish-time
 check fails, stop distribution work and repair the metadata or assets. Do not
 create a second release for the same version.
 
-## 10. Recovering an interrupted macOS update
+## 10. Publishing a CONV2 1 release while a v2 beta is live
+
+v2 beta clients read their update manifests from the latest stable release, so
+publishing a new v1 stable release moves "latest" away from those manifests.
+Immediately afterwards, run this from a `beta` checkout whose version is the
+published beta, and before `beta` moves to a newer version:
+
+```sh
+npm run release:sync-beta-manifests
+```
+
+It copies the published beta's manifests onto the new latest release.
+
+## 11. Recovering an interrupted macOS update
 
 The macOS updater replaces only the `Contents` directory of the installed app,
 so the outer `CONV2.app` and its Dock identity stay. The swap is two renames

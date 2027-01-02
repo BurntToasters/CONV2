@@ -126,6 +126,7 @@ fn e2e_emit_stale_conversion_events(
             error_detail: None,
             output_path: Some("/tmp/e2e/stale-output.mp4".to_string()),
             used_cpu_fallback: Some(false),
+            warning: None,
         }],
     };
     app_state::emit("conversion-queue-updated", snapshot);
