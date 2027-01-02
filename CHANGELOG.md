@@ -25,7 +25,7 @@
 - **UI:** Text no longer keeps the old color after a theme switch.
 - **UI:** File cards and status messages no longer appear with a short delay.
 - **macOS:** Shortcut hints now show the Command key.
-- **CONV2 1:** The CONV2 1 update feed now points at `1.7.0`, which offers the guided upgrade to CONV2 2.
+- **CONV2 1:** The CONV2 1 update feed now points at `1.7.1`, which offers the guided upgrade to CONV2 2.
 - **Codebase:** FFmpeg is pinned in `.ffmpegrc` and downloaded from the public builder release.
 - **Codebase:** Release builds now check signing settings before they start.
 - **Testing:** CI now tests the bundled FFmpeg.
@@ -59,12 +59,17 @@
 - **Testing:** The end-to-end suite now drives the real app through WebdriverIO against the packaged binaries, including the full preset conversion matrix and accessibility audits.
 - **Codebase:** Rust toolchain pinned to `1.100.1` via `rust-toolchain.toml`.
 
+## Changes in `v1.7.1:`
+
+- **NEW - Upgrade to CONV2 2:** CONV2 now offers a guided upgrade once CONV2 2 has a release for your system, after an update check, or from `Help > Upgrade to CONV2 2…` on macOS and Linux. It downloads nothing by itself and needs macOS 15 or later on a Mac.
+- **Security:** Updated `js-yaml` to fix a known denial-of-service issue.
+- **Tooling:** Releases no longer need a private FFMPEG server, and release VMs set up for CONV2 2 can build CONV2 1.
+
 ## Changes in `v1.7.0:`
 
 - **NEW - Animated WebP:** Added four animated WebP presets (`Best Quality`, `Quality`, `Balanced`, `Best Compression`), with their own tuning tab in advanced format settings for frame rate, max size, quality, and loop mode.
 - **NEW - Linux GPU Encoding:** Intel and AMD GPUs on Linux now encode through VAAPI instead of falling back to CPU. This needs the VA driver for your GPU (`intel-media-va-driver` or `mesa-va-drivers`) and `libva2`.
 - **NEW - Qualcomm GPU Encoding:** Added Qualcomm Media Foundation hardware encoding on Windows on Arm (Snapdragon). Output is 8-bit, so HDR sources are tone-mapped to SDR.
-- **NEW - Upgrade to CONV2 2:** CONV2 now offers a guided upgrade once CONV2 2 has a release for your system, after an update check, or from `Help > Upgrade to CONV2 2…` on macOS and Linux. It downloads nothing by itself and needs macOS 15 or later on a Mac.
 - **UI:** GPU encoders are now checked per codec on your system, and CONV2 falls back to CPU and tells you when one is missing or fails to start.
 - **UI:** GIF and WebP presets no longer upscale small sources or duplicate frames. The frame rate is capped at the source's rate and the size only shrinks.
 - **UI:** The GIF frame rate is now capped at `50` fps, since browsers misplay GIF frames above that.
