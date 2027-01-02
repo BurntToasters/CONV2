@@ -45,11 +45,7 @@ let allowUnverified = false;
 /** Set by --keep-notices: where each archive's license texts are copied. */
 let noticesDir = null;
 
-const NOTICE_FILES = [
-  THIRD_PARTY_NOTICE,
-  "DISTRIBUTION.md",
-  "COPYING.GPLv2",
-];
+const NOTICE_FILES = [THIRD_PARTY_NOTICE, "DISTRIBUTION.md", "COPYING.GPLv2"];
 
 const projectRoot = path.resolve(__dirname, "..");
 
