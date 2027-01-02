@@ -157,10 +157,25 @@ export async function assertReadableAtRestAndHover(
         assert.ok(rules > 0, `${label}: no :hover rule applies`);
       }
       await waitForAnimationsToSettle();
-      const measured = await measure(
-        selector,
-        state === "hover" ? hoverVariable : null,
-      );
+      let measured = null;
+      await browser
+        .waitUntil(
+          async () => {
+            measured = await measure(
+              selector,
+              state === "hover" ? hoverVariable : null,
+            );
+            return (
+              state === "rest" ||
+              measured.background === measured.expectedBackground
+            );
+          },
+          { timeout: 3_000, interval: 100 },
+        )
+        .catch((error) => {
+          // The checks below report the color that never arrived.
+          if (!measured) throw error;
+        });
       const detail = `${label} ${state}: ${JSON.stringify(measured)}`;
       assert.equal(measured.opacity, 1, `${detail} is not fully visible`);
       assert.equal(measured.backgroundImage, "none", `${detail} has an image`);

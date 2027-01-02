@@ -9,9 +9,11 @@ const CUSTOM_THEMES = new Set(["midnight-blue", "high-contrast-dark"]);
 export async function waitForAnimationsToSettle() {
   await browser.waitUntil(
     async () =>
-      browser.execute(
-        () =>
-          // Ambient effects loop forever; only finite animations must finish.
+      browser.execute(() => {
+        // Apply pending styles first, or a new transition is missed here.
+        void document.body.offsetHeight;
+        // Ambient effects loop forever; only finite animations must finish.
+        return (
           document.getAnimations().filter((animation) => {
             const timing = animation.effect?.getComputedTiming();
             if (!Number.isFinite(timing?.endTime)) return false;
@@ -20,8 +22,9 @@ export async function waitForAnimationsToSettle() {
               animation.finish();
             }
             return animation.playState === "running";
-          }).length === 0,
-      ),
+          }).length === 0
+        );
+      }),
     { timeout: 10_000, timeoutMsg: "CSS animations never settled" },
   );
 }
