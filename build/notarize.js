@@ -18,13 +18,15 @@ exports.default = async function notarizing(context) {
   }
 
   const appleId = process.env.APPLE_ID;
-  const appleIdPassword = process.env.APPLE_APP_SPECIFIC_PASSWORD;
+  // CONV2 2 release VMs use the name APPLE_PASSWORD.
+  const appleIdPassword =
+    process.env.APPLE_APP_SPECIFIC_PASSWORD?.trim() || process.env.APPLE_PASSWORD?.trim();
   const teamId = process.env.APPLE_TEAM_ID;
   const requireNotarization = process.env.REQUIRE_NOTARIZATION === '1';
 
   if (!appleId || !appleIdPassword || !teamId) {
     const missingCredentialsMessage =
-      'Missing Apple credentials. Required: APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID';
+      'Missing Apple credentials. Required: APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD (or APPLE_PASSWORD), APPLE_TEAM_ID';
     if (requireNotarization) {
       throw new Error(
         `Notarization required but credentials are missing. ${missingCredentialsMessage}`

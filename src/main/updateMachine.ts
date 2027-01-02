@@ -75,6 +75,8 @@ export type UpdateEffect =
   | { type: 'schedule-silent-check' }
   | { type: 'start-download' }
   | { type: 'menu-changed' }
+  /** A check found nothing newer and raises no dialog of its own. */
+  | { type: 'nothing-newer'; manual: boolean }
   | { type: 'run-install' }
   | { type: 'reject'; message: string }
   | UpdateDialog;
@@ -191,6 +193,7 @@ export const transition = (
             : send('not-available', manual, 'No newer version is available for this channel.')
         );
         endCheck();
+        if (!state.downloaded) effects.push({ type: 'nothing-newer', manual });
         break;
       }
       restoreChannel();
@@ -237,7 +240,9 @@ export const transition = (
       }
       effects.push(send('not-available', manual, 'You have the latest version.'));
       endCheck();
-      if (manual) effects.push({ type: 'dialog', dialog: 'no-updates' });
+      effects.push(
+        manual ? { type: 'dialog', dialog: 'no-updates' } : { type: 'nothing-newer', manual }
+      );
       break;
 
     case 'checker-error': {

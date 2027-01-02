@@ -18,6 +18,7 @@ import {
   normalizeSetupWizardCompleted,
   normalizeTheme,
   normalizeUiPanels,
+  normalizeV2UpgradeDismissed,
 } from './settingsSchema';
 
 // settings.json: defaults, normalisation of untrusted input, crash-safe read and write.
@@ -45,6 +46,7 @@ export const ALLOWED_SETTINGS_KEYS = new Set<string>([
   'recentPresetIds',
   'uiPanels',
   'advancedFormatSettings',
+  'v2UpgradeDismissed',
 ]);
 
 export const createDefaultSettings = (): AppSettings => ({
@@ -71,6 +73,7 @@ export const createDefaultSettings = (): AppSettings => ({
   recentPresetIds: [],
   uiPanels: normalizeUiPanels(undefined),
   advancedFormatSettings: createDefaultAdvancedFormatSettings(),
+  v2UpgradeDismissed: 'none',
 });
 
 export const normalizeUpdateChannel = (value: unknown): AppSettings['updateChannel'] => {
@@ -143,6 +146,7 @@ export const normalizeSettings = (value: unknown): AppSettings => {
     recentPresetIds: normalizeRecentPresetIds(incoming.recentPresetIds),
     uiPanels: normalizeUiPanels(incoming.uiPanels),
     advancedFormatSettings: normalizeAdvancedFormatSettings(incoming.advancedFormatSettings),
+    v2UpgradeDismissed: normalizeV2UpgradeDismissed(incoming.v2UpgradeDismissed),
   };
 };
 

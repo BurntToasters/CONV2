@@ -12,6 +12,8 @@ repo/
 .DS_Store
 Thumbs.db
 .env
+.env.*
+!.env.example
 licenses.json
 **/.*/
 !.github/

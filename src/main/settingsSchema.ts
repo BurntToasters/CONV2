@@ -41,6 +41,11 @@ export const normalizeRecentPresetIds = (value: unknown): string[] => {
   return deduped.slice(0, MAX_RECENT_PRESET_IDS);
 };
 
+/** Which automatic CONV2 2 offers "Don't Ask Again" silenced; 'stable' silences all. */
+export const normalizeV2UpgradeDismissed = (value: unknown): 'none' | 'beta' | 'stable' => {
+  return value === 'beta' || value === 'stable' ? value : 'none';
+};
+
 export const normalizeUiPanels = (value: unknown): UIPanelSettings => {
   const incoming =
     value && typeof value === 'object'

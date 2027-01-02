@@ -30,6 +30,7 @@ export interface AppSettings {
   recentPresetIds: string[];
   uiPanels: UIPanelSettings;
   advancedFormatSettings: AdvancedFormatSettings;
+  v2UpgradeDismissed: 'none' | 'beta' | 'stable';
 }
 
 export interface QueueItemSnapshot {

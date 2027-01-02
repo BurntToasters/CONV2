@@ -31,9 +31,15 @@ import {
   setUpdateChannel,
   setUpdateInstallStartingHandler,
   setUpdaterWindow,
+  setUpgradeOfferHandler,
+  setInstallKindOverride,
+  getInstallKind,
+  isUpdatePending,
+  shouldUseBetaChannel,
 } from './updater';
+import { createV2Upgrade } from './v2Upgrade';
 import { setUseSystemFFmpeg, setFFmpegBinaryOverrides } from './ffmpegPath';
-import { resolveDevOverrides, resolveLaunchFlags } from './devOverrides';
+import { isShippedBuild, resolveDevOverrides, resolveLaunchFlags } from './devOverrides';
 import { clearFFmpegCaches, clearHwProbeResults, setHwProbeStoreFactory } from './ffmpeg';
 import { binaryFingerprint, createHwProbeStore } from './hwProbeStore';
 import { normalizeFileUrl, isFrameUrlTrusted } from './ipcTrust';
@@ -100,6 +106,7 @@ if (process.platform === 'darwin') {
 const devOverrides = resolveDevOverrides(process.env, app.isPackaged);
 if (devOverrides.userDataDir) app.setPath('userData', devOverrides.userDataDir);
 setFFmpegBinaryOverrides(devOverrides.ffmpegPath, devOverrides.ffprobePath);
+setInstallKindOverride(devOverrides.v2Upgrade?.installKind);
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -254,6 +261,7 @@ const ensureApplicationMenu = (): void => {
         return pickVideoFilesDialog(win);
       },
       checkForUpdates,
+      upgradeToV2: () => void v2Upgrade.askFromMenu(),
       installDownloadedUpdate,
       isUpdateReadyToInstall,
       isUpdateDisabled,
@@ -376,6 +384,23 @@ const conversions: ConversionController = createConversionController({
   getWindow: () => mainWindow,
   onQueueStart: () => quitGuard.reset(),
 });
+
+const v2Upgrade = createV2Upgrade({
+  overrides: devOverrides.v2Upgrade,
+  getWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
+  getInstallKind,
+  useBetaChannel: shouldUseBetaChannel,
+  isAutoCheckEnabled: () => settings.autoCheckUpdates,
+  isSetupPending: () => !settings.setupWizardCompleted,
+  isConversionActive: () => conversions.isActive(),
+  isV1UpdatePending: isUpdatePending,
+  getDismissed: () => settings.v2UpgradeDismissed,
+  dismiss: (level) => {
+    settings = { ...settings, v2UpgradeDismissed: level };
+    trySaveSettings();
+  },
+});
+setUpgradeOfferHandler(v2Upgrade.offer);
 
 const getWindowStatePath = (): string => path.join(app.getPath('userData'), 'windowState.json');
 
@@ -525,7 +550,10 @@ const createWindow = (): void => {
       mainWindow?.webContents.openDevTools({ mode: 'detach' });
     }
 
-    if (app.isPackaged && settings.autoCheckUpdates) {
+    // Flatpak is shipped but unpackaged.
+    const checksOnStartup =
+      isShippedBuild(process.env, app.isPackaged) || devOverrides.v2Upgrade !== undefined;
+    if (checksOnStartup && settings.autoCheckUpdates) {
       setTimeout(() => {
         checkForUpdatesSilent();
       }, 3000);

@@ -19,6 +19,7 @@ export interface ApplicationMenuDeps {
   sendMenuAction: (action: AppMenuActionId, payload?: { paths?: string[] }) => void;
   pickVideoFiles: () => Promise<string[]>;
   checkForUpdates: () => void;
+  upgradeToV2: () => void;
   installDownloadedUpdate: () => Promise<void>;
   isUpdateReadyToInstall: () => boolean;
   isUpdateDisabled: () => boolean;
@@ -193,6 +194,11 @@ const buildTemplate = (deps: ApplicationMenuDeps): MenuItemConstructorOptions[] 
         },
       },
       { type: 'separator' },
+      {
+        id: 'upgrade-v2',
+        label: 'Upgrade to CONV2 2…',
+        click: () => deps.upgradeToV2(),
+      },
       ...(!isMac
         ? ([
             {

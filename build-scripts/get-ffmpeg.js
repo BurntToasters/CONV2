@@ -4,7 +4,7 @@
 /**
  * get-ffmpeg.js
  *
- * Downloads ffmpeg/ffprobe binaries from the internal server defined by
+ * Downloads ffmpeg/ffprobe binaries from the public FFmpeg release, or from
  * FFMPEG_DL_SERVER in .env, extracts them to a staging directory, verifies them
  * against resources/ffmpeg/checksums.json, and only then installs them into
  * resources/ffmpeg/. A failed verification leaves the existing binaries intact.
@@ -28,10 +28,14 @@ const { REQUIRED_BINARIES, computeSha256, getExpectedChecksums } = require('./ch
 /** Set by --allow-unverified: permits installing a payload with no recorded hashes. */
 let allowUnverified = false;
 
-// Load .env (FFMPEG_DL_SERVER lives here)
+// Load .env (an optional FFMPEG_DL_SERVER lives here)
 require('dotenv').config({ path: path.resolve(__dirname, '..', '.env') });
 
 const projectRoot = path.resolve(__dirname, '..');
+
+/** Used when FFMPEG_DL_SERVER is not set; must match checksums.json. */
+const DEFAULT_FFMPEG_SERVER =
+  'https://github.com/BurntToasters/ffmpeg_osx-builder/releases/download/v9.0_2/';
 
 // ─── Platform / arch maps ────────────────────────────────────────────────────
 
@@ -99,7 +103,7 @@ function usage() {
       '  resources/ffmpeg/checksums.json before being installed.\n' +
       '  --allow-unverified permits a payload with no recorded hashes (new versions).\n' +
       '\n' +
-      '  Requires FFMPEG_DL_SERVER to be set in .env'
+      '  FFMPEG_DL_SERVER in .env overrides the public download location'
   );
   process.exit(1);
 }
@@ -451,14 +455,7 @@ function installVerifiedBinaries(stagedBinaries, destDir, platform) {
 // ─── Main ────────────────────────────────────────────────────────────────────
 
 async function main() {
-  // Validate FFMPEG_DL_SERVER
-  const serverBase = process.env.FFMPEG_DL_SERVER;
-  if (!serverBase) {
-    console.error('\nError: FFMPEG_DL_SERVER is not set.');
-    console.error('Add it to your .env file:');
-    console.error('  FFMPEG_DL_SERVER=https://your-server.example/ffmpeg/latest/');
-    process.exit(1);
-  }
+  const serverBase = process.env.FFMPEG_DL_SERVER?.trim() || DEFAULT_FFMPEG_SERVER;
   let parsedServerBase;
   try {
     parsedServerBase = new URL(serverBase);

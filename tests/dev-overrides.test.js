@@ -80,3 +80,35 @@ test('unpackaged builds honour --dev, --smoke and CONV2_SMOKE', () => {
     backgroundWindows: false,
   });
 });
+
+// Failure modes for the CONV2 2 upgrade overrides. Written before they were added.
+//  - a shipped build (packaged or Flatpak) takes a release list or host facts from the environment
+//  - a non-loopback URL replaces GitHub, or host overrides apply without a local release list
+//  - an unknown installation kind is accepted
+const V2_ENV = {
+  CONV2_V2_RELEASES_URL: 'http://127.0.0.1:4321/releases',
+  CONV2_V2_PLATFORM: 'linux',
+  CONV2_V2_ARCH: 'x64',
+  CONV2_V2_SYSTEM_VERSION: '15.0',
+  CONV2_V2_INSTALL_KIND: 'flatpak',
+};
+
+test('shipped builds ignore the upgrade overrides', () => {
+  assert.deepEqual(resolveDevOverrides(V2_ENV, true), {});
+  assert.deepEqual(resolveDevOverrides({ ...V2_ENV, FLATPAK_ID: 'x' }, false), {});
+});
+
+test('upgrade overrides need a loopback release list and a known installation kind', () => {
+  assert.deepEqual(resolveDevOverrides(V2_ENV, false).v2Upgrade, {
+    releasesUrl: V2_ENV.CONV2_V2_RELEASES_URL,
+    platform: 'linux',
+    arch: 'x64',
+    systemVersion: '15.0',
+    installKind: 'flatpak',
+  });
+  for (const url of [undefined, 'https://example.com/r', 'http://127.0.0.1.example.com/r', 'x']) {
+    assert.deepEqual(resolveDevOverrides({ ...V2_ENV, CONV2_V2_RELEASES_URL: url }, false), {});
+  }
+  const odd = resolveDevOverrides({ ...V2_ENV, CONV2_V2_INSTALL_KIND: 'snap' }, false);
+  assert.equal(odd.v2Upgrade.installKind, undefined);
+});

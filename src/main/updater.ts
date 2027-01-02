@@ -1,8 +1,9 @@
-import { app, BrowserWindow, dialog } from 'electron';
+import { app, BrowserWindow, dialog, type MessageBoxOptions } from 'electron';
 import { autoUpdater, UpdateInfo } from 'electron-updater';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import type { InstallKind, OfferMode } from './v2Upgrade';
 import { isPrereleaseVersion, shouldAcceptUpdate } from './updaterPolicy';
 import {
   initialUpdateState,
@@ -18,9 +19,13 @@ import {
 type UpdateChannel = 'auto' | 'stable' | 'beta';
 type UpdateInstallStartingHandler = () => void | Promise<void>;
 type UpdateMenuStateListener = () => void;
+type UpgradeOfferHandler = (mode: OfferMode) => Promise<boolean>;
 
 let mainWindow: BrowserWindow | null = null;
 let updatesDisabled = false;
+let installKind: InstallKind = 'standard';
+let installKindOverride: InstallKind | undefined;
+let upgradeOfferHandler: UpgradeOfferHandler | null = null;
 let updateChannel: UpdateChannel = 'auto';
 let listenersRegistered = false;
 let updateInstallStartingHandler: UpdateInstallStartingHandler | null = null;
@@ -42,7 +47,7 @@ const sendDisabled = (manual: boolean): void => {
   });
 };
 
-const shouldUseBetaChannel = (): boolean => {
+export const shouldUseBetaChannel = (): boolean => {
   if (updateChannel === 'beta') return true;
   if (updateChannel === 'stable') return false;
   return isPrereleaseVersion(app.getVersion());
@@ -82,12 +87,23 @@ const offerRestart = (windowRef: BrowserWindow, message: string): void => {
     });
 };
 
+/** Resolves true when a CONV2 2 offer is on screen. */
+const offerUpgrade = (mode: OfferMode): Promise<boolean> =>
+  upgradeOfferHandler?.(mode) ?? Promise.resolve(false);
+
+/** A manual check shows the CONV2 2 offer, when there is one, in place of this dialog. */
+const showUnlessUpgradeOffered = (windowRef: BrowserWindow, options: MessageBoxOptions): void => {
+  void offerUpgrade('manual').then((offered) => {
+    if (!offered && !windowRef.isDestroyed()) void dialog.showMessageBox(windowRef, options);
+  });
+};
+
 const showDialog = (effect: Extract<UpdateEffect, { type: 'dialog' }>): void => {
   const windowRef = getMainWindow();
   if (!windowRef) return;
   switch (effect.dialog) {
     case 'no-updates':
-      void dialog.showMessageBox(windowRef, {
+      showUnlessUpgradeOffered(windowRef, {
         type: 'info',
         title: 'No Updates',
         message: 'You are already running the latest version of CONV2.',
@@ -168,6 +184,9 @@ const runEffect = (effect: UpdateEffect): void => {
     case 'dialog':
       showDialog(effect);
       return;
+    case 'nothing-newer':
+      void offerUpgrade(effect.manual ? 'manual' : 'automatic');
+      return;
     case 'run-install':
     case 'reject':
       // Handled by installDownloadedUpdate, which awaits them.
@@ -201,14 +220,6 @@ const WINDOWS_REG_PATH = path.join(
   'reg.exe'
 );
 
-const isStoreOrManagedBuild = (): boolean => {
-  const flags = process as NodeJS.Process & { mas?: boolean; windowsStore?: boolean };
-  if (flags.mas === true || flags.windowsStore === true) return true;
-  if (process.env.FLATPAK_ID || fs.existsSync('/.flatpak-info')) return true;
-  const disableFlag = process.env.CONV2_DISABLE_UPDATES;
-  return disableFlag === '1' || disableFlag === 'true';
-};
-
 const hasRegistryDwordValue = (output: string, names: string[]): boolean => {
   const nameSet = new Set(names.map((name) => name.toLowerCase()));
   for (const line of output.split(/\r?\n/)) {
@@ -241,6 +252,18 @@ const checkMsiInstallation = (): boolean => {
   return msiInstallationCache;
 };
 
+/** Why v1's updater is off, or 'standard' when it runs. */
+const detectInstallKind = (): InstallKind => {
+  const flags = process as NodeJS.Process & { mas?: boolean; windowsStore?: boolean };
+  if (flags.mas === true) return 'mas';
+  if (flags.windowsStore === true) return 'msstore';
+  // Tested first: the Flatpak sets CONV2_DISABLE_UPDATES itself.
+  if (process.env.FLATPAK_ID || fs.existsSync('/.flatpak-info')) return 'flatpak';
+  const disableFlag = process.env.CONV2_DISABLE_UPDATES;
+  if (disableFlag === '1' || disableFlag === 'true') return 'managed';
+  return checkMsiInstallation() ? 'msi' : 'standard';
+};
+
 // ── Public API ───────────────────────────────────────────────────────────────
 
 export const isUpdateReadyToInstall = (): boolean =>
@@ -252,6 +275,20 @@ export const onUpdateMenuStateChange = (listener: UpdateMenuStateListener): (() 
     updateMenuStateListeners.delete(listener);
   };
 };
+
+export const getInstallKind = (): InstallKind => installKind;
+
+/** Test-only; call before initUpdater. */
+export const setInstallKindOverride = (kind: InstallKind | undefined): void => {
+  installKindOverride = kind;
+};
+
+export const setUpgradeOfferHandler = (handler: UpgradeOfferHandler | null): void => {
+  upgradeOfferHandler = handler;
+};
+
+export const isUpdatePending = (): boolean =>
+  state.offer !== null || state.downloadEpoch !== null || state.downloaded !== null;
 
 export const setUpdaterWindow = (window: BrowserWindow | null): void => {
   mainWindow = window;
@@ -273,7 +310,8 @@ const formatBytes = (bytes: number): string => {
 
 export const initUpdater = (window: BrowserWindow): void => {
   mainWindow = window;
-  updatesDisabled = checkMsiInstallation() || isStoreOrManagedBuild();
+  installKind = installKindOverride ?? detectInstallKind();
+  updatesDisabled = installKind !== 'standard';
 
   if (updatesDisabled) {
     console.log('Auto-updates disabled: MSI/Store/managed installation detected');
@@ -324,7 +362,7 @@ export const checkForUpdates = (): void => {
     sendDisabled(true);
     const windowRef = getMainWindow();
     if (windowRef) {
-      void dialog.showMessageBox(windowRef, {
+      showUnlessUpgradeOffered(windowRef, {
         type: 'info',
         title: 'Updates Disabled',
         message:
@@ -338,7 +376,11 @@ export const checkForUpdates = (): void => {
 };
 
 export function checkForUpdatesSilent(): void {
-  if (updatesDisabled) return;
+  if (updatesDisabled) {
+    // No v1 check to wait for; only Flatpak is still eligible for CONV2 2.
+    void offerUpgrade('automatic');
+    return;
+  }
   dispatch({ type: 'check', mode: 'silent' });
 }
 
